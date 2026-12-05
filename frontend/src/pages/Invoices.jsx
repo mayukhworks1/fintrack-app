@@ -1168,28 +1168,47 @@ export default function Invoices() {
         {/* The cards follow the search and filters; while either narrows the
             view, a quiet line under each gives the workspace figure. */}
         <ExecutiveStatGrid className="mt-5">
-          <ExecutiveStatCard label="Total raised" value={!agg ? '—' : <LiveValue value={agg.raised} format={fmt} />} icon={IndianRupee}>
-            {hasFilters && ws && <p className="invoice-kpi-of-all">of {fmt(ws.raised)} across all {allCount}</p>}
+          {/* Like for like, GST included on every card: what was billed, the
+              cash that reached the bank, the TDS clients kept back (paid to
+              the government for us and claimed against Form 26AS, so not
+              lost), and what is still owed. They add up: see the line below. */}
+          <ExecutiveStatCard label="Billed (incl. GST)" value={!agg ? '—' : <LiveValue value={agg.billed ?? agg.with_tax} format={fmt} />}
+            sub={agg ? `${fmt(agg.raised)} + ${fmt(agg.gst)} GST` : ''} icon={Receipt}>
+            {hasFilters && ws && <p className="invoice-kpi-of-all">of {fmt(ws.billed ?? ws.with_tax)} across all {allCount}</p>}
           </ExecutiveStatCard>
-          <ExecutiveStatCard label="Incl. GST" value={!agg ? '—' : <LiveValue value={agg.with_tax} format={fmt} />} icon={Receipt}>
-            {hasFilters && ws && <p className="invoice-kpi-of-all">of {fmt(ws.with_tax)} across all {allCount}</p>}
-          </ExecutiveStatCard>
-          <ExecutiveStatCard label="Collected" value={!agg ? '—' : <LiveValue value={agg.collected} format={fmt} />} sub={agg ? `${agg.paid_count || 0} paid invoices` : ''} accent="positive" icon={TrendingUp}>
+          <ExecutiveStatCard label="Received in bank" value={!agg ? '—' : <LiveValue value={agg.collected} format={fmt} />}
+            sub={agg ? `${agg.paid_count || 0} paid invoice${agg.paid_count === 1 ? '' : 's'}` : ''} accent="positive" icon={TrendingUp}>
             {hasFilters && ws && <p className="invoice-kpi-of-all">of {fmt(ws.collected)} across all {allCount}</p>}
           </ExecutiveStatCard>
-          <ExecutiveStatCard label="Outstanding" value={!agg ? '—' : <LiveValue value={agg.outstanding} format={fmt} />} sub={`${agg?.pending_count || 0} pending invoices`} accent={(agg?.outstanding || 0) > 0 ? 'warning' : 'positive'} icon={CalendarClock}>
-            {hasFilters && ws && <p className="invoice-kpi-of-all">of {fmt(ws.outstanding)} across all {allCount}</p>}
+          <ExecutiveStatCard label="TDS by clients" value={!agg ? '—' : <LiveValue value={agg.tds || 0} format={fmt} />}
+            sub={agg ? (agg.tds > 0 ? `${(agg.tds_rate || 0).toFixed(1)}% of paid base · claim via Form 26AS` : 'No TDS deducted') : ''} icon={IndianRupee}>
+            {hasFilters && ws && <p className="invoice-kpi-of-all">of {fmt(ws.tds || 0)} across all {allCount}</p>}
+          </ExecutiveStatCard>
+          <ExecutiveStatCard label="Still to collect" value={!agg ? '—' : <LiveValue value={agg.to_collect ?? agg.outstanding} format={fmt} />}
+            sub={`${agg?.pending_count || 0} pending invoice${agg?.pending_count === 1 ? '' : 's'} · incl. GST`} accent={(agg?.to_collect || 0) > 0 ? 'warning' : 'positive'} icon={CalendarClock}>
+            {hasFilters && ws && <p className="invoice-kpi-of-all">of {fmt(ws.to_collect ?? ws.outstanding)} across all {allCount}</p>}
           </ExecutiveStatCard>
           <ExecutiveStatCard
-            label={<span className="inline-flex items-center gap-1.5">Collection rate <LiveDot changeCount={workspaceChanges} loading={!agg} size={5} /></span>}
-            value={agg ? <LiveValue value={agg.collection_rate ?? 0} format={v => `${v.toFixed(1)}%`} /> : '—'}
-            sub={agg ? `${agg.active_count || 0} active invoices in scope` : ''}
-            accent={(agg?.collection_rate || 0) >= 90 ? 'positive' : (agg?.collection_rate || 0) >= 70 ? 'warning' : 'negative'}
+            label={<span className="inline-flex items-center gap-1.5">Settled <LiveDot changeCount={workspaceChanges} loading={!agg} size={5} /></span>}
+            value={agg ? <LiveValue value={agg.settled_rate ?? agg.collection_rate ?? 0} format={v => `${v.toFixed(1)}%`} /> : '—'}
+            sub={agg ? 'Received + TDS, of billed' : ''}
+            accent={(agg?.settled_rate || 0) >= 90 ? 'positive' : (agg?.settled_rate || 0) >= 70 ? 'warning' : 'negative'}
             icon={Percent}
           >
-            {hasFilters && ws && <p className="invoice-kpi-of-all">{(ws.collection_rate ?? 0).toFixed(1)}% across all {allCount}</p>}
+            {hasFilters && ws && <p className="invoice-kpi-of-all">{(ws.settled_rate ?? 0).toFixed(1)}% across all {allCount}</p>}
           </ExecutiveStatCard>
         </ExecutiveStatGrid>
+        {agg && agg.billed > 0 && (
+          <p className="invoice-reconcile" aria-label="How the figures add up">
+            <span>Billed <strong>{fmt(agg.billed)}</strong></span>
+            <span aria-hidden="true">=</span>
+            <span>Received <strong>{fmt(agg.collected)}</strong></span>
+            <span aria-hidden="true">+</span>
+            <span>TDS <strong>{fmt(agg.tds || 0)}</strong></span>
+            <span aria-hidden="true">+</span>
+            <span>To collect <strong>{fmt(agg.to_collect || 0)}</strong></span>
+          </p>
+        )}
       </ExecutiveHero>
 
       {/* ── Search and filters: one compact bar that stays in view ── */}

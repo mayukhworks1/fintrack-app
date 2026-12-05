@@ -18,22 +18,26 @@ const pct = (v) => {
  */
 export function invoiceSummary(ws) {
   if (!ws) return null
-  const rate = pct(ws.collection_rate)
+  // Settled counts TDS kept back by clients as paid (it is claimed back), and
+  // what is owed includes GST: the same like-for-like figures as the desktop
+  // cards. Older payloads without them fall back to the previous fields.
+  const settled = ws.settled_rate != null
+  const rate = pct(settled ? ws.settled_rate : ws.collection_rate)
   const pending = Number(ws.pending_count || 0)
   const oldest = Math.round(Number(ws.overdue_top?.[0]?.aging || 0))
-  const owed = Number(ws.outstanding || 0)
+  const owed = Number((ws.to_collect ?? ws.outstanding) || 0)
   let sentence
   if (!pending && owed <= 0) sentence = 'Nothing outstanding · every invoice is settled'
   else {
     sentence = joinMeta([
-      `${formatInr(owed)} outstanding`,
+      `${formatInr(owed)} ${settled ? 'to collect' : 'outstanding'}`,
       `${pending} pending${oldest > 0 ? `, oldest ${plural(oldest, 'day')}` : ''}`,
     ])
   }
   return {
     value: rate,
-    title: `${formatPct(rate, 1)} collected`,
-    ringLabel: `Collection rate ${formatPct(rate, 1)}`,
+    title: `${formatPct(rate, 1)} ${settled ? 'settled' : 'collected'}`,
+    ringLabel: `${settled ? 'Settled' : 'Collection rate'} ${formatPct(rate, 1)}`,
     sentence,
   }
 }

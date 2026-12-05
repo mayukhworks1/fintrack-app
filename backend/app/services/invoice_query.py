@@ -392,6 +392,12 @@ MEASURES: list[tuple[str, str, Callable[[dict], float]]] = [
     ("p_open", f"CASE WHEN st IN ('Paid', 'Cancelled') THEN 0 ELSE GREATEST(0, {_GROSS_SQL} - rec) END",
      lambda r: 0 if r["st"] in ("Paid", "Cancelled") else max(0.0, _gross(r) - r["rec"])),
     ("cleared_amt", "CASE WHEN rec <> 0 THEN rec ELSE raised END", lambda r: r["rec"] if r["rec"] != 0 else r["raised"]),
+    # What was billed to clients, GST included, on the invoices that count
+    # (not cancelled): the base the reconciliation below adds up to.
+    ("paid_base", "CASE WHEN st = 'Paid' AND rec > 0 THEN raised ELSE 0 END",
+     lambda r: r["raised"] if r["st"] == "Paid" and r["rec"] > 0 else 0),
+    ("billed", f"CASE WHEN {_NOT_CANCELLED} THEN {_GROSS_SQL} ELSE 0 END",
+     lambda r: _gross(r) if r["st"] != "Cancelled" else 0),
 ]
 
 # Groupings: name -> base-row column. "total" is the whole scope.
@@ -800,6 +806,16 @@ def _summary(m: dict) -> dict:
         "collected": _r(m["collected"]),
         "outstanding": _r(m["outstanding"]),
         "collection_rate": round(m["collected"] / with_tax * 100, 2) if with_tax > 0 else 0.0,
+        # Reconciliation, like for like (GST included on both sides):
+        #   billed = received in bank + TDS kept back by clients + still to collect
+        # TDS is not lost money: the client pays it to the government on our
+        # behalf and it is claimed back against Form 26AS. So a paid invoice
+        # with TDS is fully settled, and "settled_rate" counts it as such.
+        "billed": _r(m["billed"]),
+        "to_collect": _r(m["p_open"]),
+        "settled": _r(m["collected"] + m["tds"]),
+        "settled_rate": round((m["collected"] + m["tds"]) / m["billed"] * 100, 2) if m["billed"] > 0 else 0.0,
+        "tds_rate": round(m["tds"] / m["paid_base"] * 100, 2) if m.get("paid_base") else 0.0,
         "overdue_count": int(m["overdue"]),
         "followups_due": int(m["followups"]),
         "missing_docs": int(m["missing_docs"]),

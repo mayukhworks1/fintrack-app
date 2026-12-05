@@ -364,3 +364,14 @@ describe('iPhone: tab bar and pop-ups', () => {
     expect(bar().style.display).toBe('flex')
   })
 })
+
+describe('iPhone: invoice summary counts TDS as settled', () => {
+  it('uses settled rate and the amount still to collect when the server sends them', async () => {
+    const { invoiceSummary } = await import('../components/mobile/summary')
+    const s = invoiceSummary({ settled_rate: 100, collection_rate: 91.5, to_collect: 0, outstanding: 16000, pending_count: 0 })
+    expect(s.title).toBe('100% settled')
+    expect(s.sentence).toBe('Nothing outstanding · every invoice is settled')
+    const t = invoiceSummary({ settled_rate: 61.5, to_collect: 118000, pending_count: 1 })
+    expect(t.sentence).toBe('₹1,18,000 to collect · 1 pending')
+  })
+})

@@ -293,14 +293,14 @@ const kpi = (label) => screen.getByText(label, { selector: '.executive-stat-labe
 describe('Invoices page on the server-side list', () => {
   it('KPI cards follow the search and filters, with the workspace figure as a hint', async () => {
     render(<MemoryRouter initialEntries={['/invoices?q=acme']}><Invoices /></MemoryRouter>)
-    await waitFor(() => expect(kpi('Total raised').textContent).toContain('2,50,000'))
-    expect(kpi('Total raised').textContent).toMatch(/of ₹90,00,000 across all 120/)
+    await waitFor(() => expect(kpi('Billed (incl. GST)').textContent).toContain('2,95,000'))
+    expect(kpi('Billed (incl. GST)').textContent).toMatch(/of ₹1,06,20,000 across all 120/)
     expect(screen.getAllByText('7 results').length).toBeGreaterThan(0)
   })
 
   it('without filters the cards show the workspace and no hint', async () => {
     render(<MemoryRouter initialEntries={['/invoices']}><Invoices /></MemoryRouter>)
-    await waitFor(() => expect(kpi('Total raised').textContent).toContain('90,00,000'))
+    await waitFor(() => expect(kpi('Billed (incl. GST)').textContent).toContain('1,06,20,000'))
     expect(document.querySelectorAll('.invoice-kpi-of-all')).toHaveLength(0)
   })
 
@@ -315,7 +315,7 @@ describe('Invoices page on the server-side list', () => {
 
   it('exports the whole filtered scope from the server', async () => {
     render(<MemoryRouter initialEntries={['/invoices?q=acme&status=Paid']}><Invoices /></MemoryRouter>)
-    await waitFor(() => expect(kpi('Total raised').textContent).toContain('2,50,000'))
+    await waitFor(() => expect(kpi('Billed (incl. GST)').textContent).toContain('2,95,000'))
     fireEvent.click(screen.getByTitle('Download invoices as CSV'))
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Filtered \(7\)/ })) })
     await waitFor(() => expect(api.invoices.exportCsv).toHaveBeenCalledTimes(1))
@@ -333,7 +333,7 @@ describe('Invoices page on the server-side list', () => {
 
   it('asks for the list once on load, not once per widget', async () => {
     render(<StrictMode><MemoryRouter initialEntries={['/invoices']}><Invoices /></MemoryRouter></StrictMode>)
-    await waitFor(() => expect(kpi('Total raised').textContent).toContain('90,00,000'))
+    await waitFor(() => expect(kpi('Billed (incl. GST)').textContent).toContain('1,06,20,000'))
     await act(async () => { await new Promise(r => setTimeout(r, 30)) })
     const lists = queryCalls().filter(p => !p.date_from && !p.billing)
     expect(lists).toHaveLength(1)

@@ -5271,3 +5271,12 @@ html:has(.app-layout-shell.has-floating-tabs) body { background: var(--bg-base);
   from { opacity: 0; transform: translateX(-14px); }
   to { opacity: 1; transform: none; }
 }
+
+/* Invoices: the one-line reconciliation under the cards. */
+.invoice-reconcile {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px;
+  margin: 14px 0 0; padding: 10px 14px; border-radius: 12px;
+  font-size: 13px; color: var(--text-2); background: var(--bg-input, rgba(0,0,0,0.03));
+  border: 1px solid var(--border); font-variant-numeric: tabular-nums;
+}
+.invoice-reconcile strong { color: var(--text-1); font-weight: 650; }
