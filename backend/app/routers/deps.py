@@ -240,6 +240,7 @@ async def _attach_auth_session(
     # Falls back to the login email if not set.
     request.state.auth_teable_email = row["teable_email"] or row["email"]
     request.state.auth_role        = auth_role
+    request.state.auth_login_method = session_metadata(row["metadata"]).get("login_method") or ""
     request.state.is_email_auth    = True
 
     # Attribute every model call made while serving this request. Bound here

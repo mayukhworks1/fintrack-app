@@ -383,6 +383,8 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+from .routers import api_keys as api_keys_router  # noqa: E402
+app.include_router(api_keys_router.router)
 app.include_router(projects.router)
 app.include_router(invoices.router)
 app.include_router(ai.router)

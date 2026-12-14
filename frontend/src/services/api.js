@@ -847,6 +847,11 @@ export const api = {
     deleteConfig: (id) => request(`/api/insights/configs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     export: (data, opts = {}) => requestBlob('/api/insights/export', { method: 'POST', body: JSON.stringify(data), signal: opts.signal, timeout: AI_TIMEOUT_MS }),
   },
+  apiKeys: {
+    list:   ()           => request('/api/auth/api-keys', { fresh: true }, 0),
+    create: (name, days) => request('/api/auth/api-keys', { method: 'POST', body: JSON.stringify({ name, days }) }),
+    revoke: (id)         => request(`/api/auth/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  },
   auth: {
     // Password is sent once over HTTPS, never stored client-side.
     // Only the returned token persists in localStorage.

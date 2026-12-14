@@ -11,6 +11,7 @@ import { useAvatarSrc } from '../hooks/useAvatarSrc'
 import { useToast } from '../context/ToastContext'
 import { ts } from '../utils/dates'
 import AppearancePicker from '../components/AppearancePicker'
+import ApiKeysCard from '../components/ApiKeysCard'
 
 function Avatar({ name, email, avatarUrl, size = 56 }) {
   const src = useAvatarSrc(avatarUrl)
@@ -354,6 +355,9 @@ export default function Profile() {
           </span>
         </div>
       </Card>
+
+      {/* ── API keys (email accounts only) ── */}
+      {profile?.email && <ApiKeysCard Card={Card} SectionLabel={SectionLabel} />}
 
       {/* ── Connected accounts ── */}
       <Card>

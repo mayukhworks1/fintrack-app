@@ -1104,3 +1104,4 @@ async def delete_avatar(
         )
 
     return {"ok": True}
+
