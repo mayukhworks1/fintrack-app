@@ -3391,6 +3391,33 @@ export default function PagesManager() {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file || importingFile) return
+    // A presentation or PDF becomes a page that shows it (slides in the
+    // Office viewer, PDF pages drawn in the app), with the file to download.
+    if (/\.(pptx?|ppsx?|pdf)$/i.test(file.name)) {
+      if (file.size > 25_000_000) { showToast('That file is larger than 25 MB.', false); return }
+      setImportingFile(true)
+      try {
+        const up = await api.pages.uploadAsset(file)
+        if (!up || up.error || up.detail) throw new Error(up?.detail || up?.error?.message || up?.error || 'Upload failed')
+        const href = absUrl(up.url)
+        const title = file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Presentation'
+        const doc = { type: 'doc', content: [
+          { type: 'embed', attrs: { url: href } },
+          { type: 'paragraph', content: [{ type: 'text', text: `Download ${file.name}`, marks: [{ type: 'link', attrs: { href } }] }] },
+        ] }
+        const created = await api.pages.create({
+          title, content_type: 'doc', content: JSON.stringify(doc),
+          slug: slugify(`${title}-${Date.now().toString(36)}`), client_request_id: newRequestId(),
+        })
+        if (created?.detail || created?.error) throw new Error(created.detail || created.error)
+        setPages(prev => [listRow(created), ...prev])
+        refreshList()
+        openPage(created)
+        showToast(`“${title}” is ready as a page`)
+      } catch (err) { showToast(friendlyError(err), false) }
+      finally { setImportingFile(false) }
+      return
+    }
     if (/\.(xlsx|xls|numbers)$/i.test(file.name)) {
       showToast('Save the sheet as CSV first (File, then Download or Export, then CSV), then import that file.', false)
       return
@@ -3661,10 +3688,10 @@ export default function PagesManager() {
             disabled={buildingRevenue} title="A spreadsheet of every project with its status, billed, received, outstanding, costs and profit, filled from your data">
             <Table2 size={15} strokeWidth={2} /> {buildingRevenue ? 'Building…' : 'Revenue sheet'}
           </button>
-          <input ref={importFileRef} type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values" hidden onChange={handleImportFile} aria-hidden="true" tabIndex={-1} />
+          <input ref={importFileRef} type="file" accept=".csv,.tsv,.txt,.pptx,.ppt,.ppsx,.pdf,text/csv,text/tab-separated-values,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-powerpoint" hidden onChange={handleImportFile} aria-hidden="true" tabIndex={-1} />
           <button style={{ ...btnSecondary, padding:'9px 14px', borderRadius:10, fontSize:13, display:'flex', alignItems:'center', gap:6 }}
             onClick={()=>importFileRef.current?.click()} disabled={importingFile}
-            title="Turn a spreadsheet (CSV) into a database: columns, coloured dropdowns and every row, in one step">
+            title="A spreadsheet (CSV) becomes a database; a PowerPoint or PDF becomes a page that shows its slides">
             <FileUp size={15} strokeWidth={2} /> {importingFile ? 'Importing…' : 'Import file'}
           </button>
           <button style={{ ...btnSecondary, padding:'9px 14px', borderRadius:10, fontSize:13, display:'flex', alignItems:'center', gap:6 }} onClick={()=>newPage('artifact')}>

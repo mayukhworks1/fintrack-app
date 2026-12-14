@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, lazy, Suspense } from 'react'
 import { Node, mergeAttributes } from '@tiptap/core'
 import { ReactNodeViewRenderer, NodeViewWrapper } from '@tiptap/react'
 import { resolveEmbed, resolvePageEmbed, safeHref, EMBED_SANDBOX, EMBED_PROVIDERS } from '../embeds'
 import { api } from '../../../services/api'
 import ArtifactFrame from '../../artifacts/ArtifactFrame'
+
+const PdfViewer = lazy(() => import('../../PdfViewer'))
 
 const frameStyle = (e) => (e.height ? { height: e.height } : { aspectRatio: e.ratio || '16 / 9' })
 
@@ -125,6 +127,21 @@ function EmbedView({ node, updateAttributes, deleteNode, editor, selected }) {
     return (
       <NodeViewWrapper className="ft-embed ft-embed-link" data-type="embed" contentEditable={false}>
         {href ? <a href={href} target="_blank" rel="noopener noreferrer nofollow">{url}</a> : <span>{url}</span>}
+      </NodeViewWrapper>
+    )
+  }
+
+  if (embed.provider === 'pdf') {
+    return (
+      <NodeViewWrapper className={`ft-embed${selected ? ' is-selected' : ''}`} data-type="embed" data-provider="pdf" contentEditable={false}>
+        <div className="ft-embed-frame ft-embed-pdf" style={{ height: embed.height, display: 'flex', flexDirection: 'column' }}>
+          <Suspense fallback={null}><PdfViewer url={embed.src} /></Suspense>
+          {editable && !selected && <div className="ft-embed-shield" data-drag-handle="" />}
+        </div>
+        <div className="ft-embed-caption">
+          <span>{embed.label}</span>
+          <a href={safeHref(url) || undefined} target="_blank" rel="noopener noreferrer nofollow">Open ↗</a>
+        </div>
       </NodeViewWrapper>
     )
   }

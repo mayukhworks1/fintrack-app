@@ -22,6 +22,23 @@ function parse(raw) {
 const host = (u) => u.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '')
 
 const PROVIDERS = [
+  // A PowerPoint, Word or Excel file at a public https address (a file
+  // uploaded to a page is one): shown by Microsoft's free Office viewer.
+  {
+    id: 'office', label: 'Presentation', ratio: '16 / 10.2',
+    match(u) {
+      if (u.protocol !== 'https:' || !/\.(pptx?|ppsx?|docx?|xlsx?)$/i.test(u.pathname)) return null
+      return `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(u.href)}`
+    },
+  },
+  // A PDF at a public https address: drawn page by page in the app.
+  {
+    id: 'pdf', label: 'PDF', height: 720,
+    match(u) {
+      if (u.protocol !== 'https:' || !/\.pdf$/i.test(u.pathname)) return null
+      return u.href
+    },
+  },
   {
     id: 'youtube', label: 'YouTube', ratio: '16 / 9',
     match(u) {
@@ -98,6 +115,9 @@ export function resolveEmbed(raw) {
 }
 
 export const EMBED_PROVIDERS = [...PROVIDERS.map(p => p.label), 'FinTrack artifacts']
+
+/** Is this a file a page can show inline (PowerPoint, Word, Excel or PDF)? */
+export const SHOWABLE_FILE = /\.(pptx?|ppsx?|docx?|xlsx?|pdf)$/i
 
 const PAGE_PATH = /^\/p\/([a-z0-9][a-z0-9_-]{0,199})\/?$/i
 
