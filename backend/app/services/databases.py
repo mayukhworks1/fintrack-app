@@ -1232,3 +1232,97 @@ def template(key: str) -> tuple[dict, list[tuple[str, dict]], str]:
     for title, props in t["rows"]:
         rows.append((title, {k: (_iso_in(v) if k in dated else v) for k, v in props.items()}))
     return schema, rows, t["icon"]
+
+
+# ---------------------------------------------------------------------------
+# A database from a file: column types worked out from the values
+# ---------------------------------------------------------------------------
+
+# Status words get the colours people expect; other dropdowns take the palette in turn.
+STATUS_OPTION_COLORS = {
+    "not started": "gray", "to do": "gray", "todo": "gray", "backlog": "gray",
+    "in progress": "blue", "doing": "blue", "active": "blue", "ongoing": "brown",
+    "in review": "purple", "review": "purple", "on hold": "orange", "paused": "orange",
+    "pending": "orange", "waiting": "orange", "blocked": "red", "cancelled": "red",
+    "overdue": "red", "lost": "red", "done": "green", "completed": "green", "complete": "green",
+    "paid": "green", "won": "green", "live": "green", "to confirm": "yellow", "draft": "yellow",
+}
+_DROPDOWN_NAMES = ("status", "stage", "state", "priority", "area", "category", "type",
+                   "phase", "department", "segment")
+_TITLE_NAMES = ("name", "title", "activity", "task", "step", "item", "project", "subject", "company")
+_CSV_NUM_RE = re.compile(r"^-?[₹$€£]?\s?-?\d[\d,]*(\.\d+)?%?$")
+_CSV_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def infer_schema(header: list[str], rows: list[list[str]]) -> tuple[dict, list[dict]]:
+    """A schema for a CSV: one property per column, and the import mapping.
+
+    A column whose values repeat (or whose name says status, stage, area…)
+    becomes a dropdown with its values as coloured options; all-number
+    columns become numbers, all-date columns dates, the rest text. The
+    title is the column named like one (Activity, Name, Step…), else the
+    first mostly-unique text column, else the first column."""
+    n = len(rows)
+    cols = []
+    for i, h in enumerate(header):
+        vals = [(r[i] if i < len(r) else "").strip() for r in rows]
+        filled = [v for v in vals if v]
+        distinct = {v.lower() for v in filled}
+        name = (h or "").strip() or f"Column {i + 1}"
+        lname = name.lower()
+        if filled and all(_CSV_NUM_RE.match(v) for v in filled):
+            ptype = "number"
+        elif filled and all(_CSV_DATE_RE.match(v) for v in filled):
+            ptype = "date"
+        elif filled and len(distinct) <= 20 and all(len(v) <= 40 for v in filled) and (
+                any(k in lname for k in _DROPDOWN_NAMES)
+                or (n >= 4 and len(distinct) <= max(2, n // 2))):
+            ptype = "select"
+        else:
+            ptype = "text"
+        cols.append({"i": i, "name": name, "lname": lname, "type": ptype,
+                     "unique": len(distinct) == len(filled) and len(filled) >= max(1, n - 1),
+                     "values": filled})
+    title = next((c for c in cols if c["lname"] in _TITLE_NAMES and c["type"] == "text"), None) \
+        or next((c for c in cols if c["type"] == "text" and c["unique"]), None) \
+        or next((c for c in cols if c["type"] == "text"), None) or cols[0]
+    props, mapping, used = [], [], set()
+    for c in cols:
+        pname = c["name"][:MAX_NAME]
+        base, k = pname, 2
+        while pname.lower() in used:
+            pname, k = f"{base} {k}"[:MAX_NAME], k + 1
+        used.add(pname.lower())
+        if c is title:
+            props.append({"id": "title", "name": pname, "type": "title"})
+            mapping.append({"column": c["i"], "prop": "title"})
+            continue
+        pid = new_id("p")
+        prop = {"id": pid, "name": pname, "type": c["type"], "options": []}
+        if c["type"] == "select":
+            seen, palette = set(), 0
+            for v in c["values"]:
+                if v.lower() in seen or len(prop["options"]) >= MAX_OPTIONS:
+                    continue
+                seen.add(v.lower())
+                color = STATUS_OPTION_COLORS.get(v.lower())
+                if not color:
+                    color = COLORS[(palette + 4) % len(COLORS)]
+                    palette += 1
+                prop["options"].append({"id": new_id("o"), "name": v[:MAX_NAME], "color": color})
+        props.append(prop)
+        mapping.append({"column": c["i"], "prop": pid})
+    if len(props) > MAX_PROPS:
+        raise SchemaError(f"A database takes at most {MAX_PROPS} columns")
+    selects = [p for p in props if p["type"] == "select"]
+    board = next((p for p in selects if "status" in p["name"].lower()), selects[0] if selects else None)
+    views = [{"id": "v_table", "name": "Table", "type": "table"}]
+    if board:
+        views.append({"id": "v_board", "name": f"By {board['name'].lower()}", "type": "board",
+                      "group_by": board["id"],
+                      "card_props": [p["id"] for p in props if p["id"] not in ("title", board["id"])][:3]})
+    for p in selects:
+        if p is not board and len(views) < 4:
+            views.append({"id": f"v_{p['id']}", "name": f"By {p['name'].lower()}", "type": "board",
+                          "group_by": p["id"], "card_props": [board["id"]] if board else []})
+    return {"properties": props, "views": views}, mapping

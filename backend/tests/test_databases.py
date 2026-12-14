@@ -540,3 +540,38 @@ class TestProjectsDatabaseFromWorkspace:
         assert props["billed"] == 345600 and props["outstanding"] == 345600 and props["costs"] == 120000
         assert props["profit"] == 225600 and props["update"] == "Final invoice overdue"
         assert "62 days overdue" in rows[0]["content"]
+
+
+class TestFromCsv:
+    CSV = ("Area,Activity,Client / team,Status,Latest update,Budget\n"
+           "Shopify AI agents,Audit agent,Web team / Sakshi,In progress,Built the skill,1200\n"
+           "Shopify AI agents,Upload automation,Web team,Not started,Scoped,800\n"
+           "Process,JSR pilot,Web team (Ujjwal),Done,Set up,0\n"
+           "Process,Copy of JSR sheet,SEO team,To confirm,Agreed,\n"
+           "Client delivery,PMS,Birla Open Minds,In progress,Phase 1.3 deployed,350000\n")
+
+    def test_infers_types_titles_and_dropdown_colours(self):
+        grid = D.parse_csv(self.CSV)
+        schema, mapping = D.infer_schema(grid[0], grid[1:])
+        by = {p["name"]: p for p in schema["properties"]}
+        assert by["Activity"]["type"] == "title"
+        assert by["Area"]["type"] == "select" and by["Status"]["type"] == "select"
+        assert by["Client / team"]["type"] == "text" and by["Latest update"]["type"] == "text"
+        assert by["Budget"]["type"] == "number"
+        colors = {o["name"]: o["color"] for o in by["Status"]["options"]}
+        assert colors == {"In progress": "blue", "Not started": "gray", "Done": "green", "To confirm": "yellow"}
+        assert schema["views"][1]["group_by"] == by["Status"]["id"]
+        assert len(mapping) == 6
+
+    def test_creates_the_database_and_every_row_in_one_step(self, db):
+        out = db.call(lambda: R.create_database_from_csv(
+            R.FromCsvBody(title="KRA tracker", csv=self.CSV), req(db.alice), "editor"))
+        assert out["created"] == 5 and db.page(out["id"])["content_type"] == "database"
+        q = db.call(lambda: R.query_rows(out["id"], R.QueryBody(), req(db.alice), "editor"))
+        assert q["total"] == 5
+        status = next(p for p in out["database"]["properties"] if p["name"] == "Status")
+        done = next(o["id"] for o in status["options"] if o["name"] == "Done")
+        assert any(r["title"] == "JSR pilot" and r["props"].get(status["id"]) == done for r in q["rows"])
+
+    def test_refuses_a_file_without_rows(self, db):
+        assert fails(db, lambda: R.create_database_from_csv(R.FromCsvBody(csv="a,b\n"), req(db.alice), "editor")) == 422

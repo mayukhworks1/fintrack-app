@@ -64,6 +64,12 @@ DbId = Annotated[str, Depends(_db_uuid)]
 router = APIRouter()
 
 
+class FromCsvBody(BaseModel):
+    title: str = "Imported database"
+    csv: str
+    parent_id: str | None = None
+
+
 class CreateDatabaseBody(BaseModel):
     title: str = "Untitled database"
     template: str = "blank"
@@ -986,6 +992,72 @@ SELECT u.slug, u.title, $2, '', u.metadata, $3, $3, $4, b.base + u.ord * 1024.0
 ON CONFLICT (slug) DO NOTHING
 RETURNING slug
 """
+
+
+@router.post("/api/databases/from-csv")
+async def create_database_from_csv(body: FromCsvBody, request: Request, role: str = Depends(require_auth)):
+    """One step from a spreadsheet to a database: the columns' types are
+    worked out from their values (repeating values become coloured
+    dropdowns, numbers and dates are recognised, the main text column is the
+    title), then every row is created, in one transaction."""
+    user_id, auth_role = _who(request, role)
+    if len(body.csv or "") > 5_000_000:
+        raise HTTPException(413, "The file is too large (5 MB at most)")
+    try:
+        grid = D.parse_csv(body.csv or "")
+    except D.SchemaError as exc:
+        raise _bad(exc)
+    if len(grid) < 2:
+        raise HTTPException(422, "The file needs a header row and at least one row")
+    header, data = grid[0], grid[1:]
+    try:
+        raw, mapping = D.infer_schema(header, data)
+        schema = D.normalize_schema(raw)
+        new_schema, plan = D.plan_import(schema, header, mapping)
+        rows = D.import_rows(new_schema, data, plan)
+        new_schema = D.normalize_schema(new_schema)
+    except D.SchemaError as exc:
+        raise _bad(exc)
+    title = (body.title or "").strip()[:500] or "Imported database"
+    parent_id = _uuid(body.parent_id) if body.parent_id else None
+    async with _pool().acquire() as conn:
+        await _ready(conn)
+        if parent_id:
+            parent = await conn.fetchrow(
+                "SELECT id, created_by, deleted_at FROM published_pages WHERE id = $1", parent_id)
+            if not parent:
+                raise HTTPException(404, "Parent page not found")
+            if not _owns(parent, user_id, auth_role):
+                raise HTTPException(403, "Access denied")
+        async with conn.transaction():
+            slug = await _unique_slug(conn, title)
+            page = await conn.fetchrow(
+                "INSERT INTO published_pages "
+                "  (slug, title, content_type, content, metadata, created_by, updated_by, parent_id, icon) "
+                "VALUES ($1, $2, $3, '', $4::jsonb, $5, $5, $6, $7) "
+                "RETURNING id, slug, title, icon, cover, content_type, is_published, metadata, "
+                "          created_by, deleted_at, parent_id",
+                slug, title, D.CONTENT_TYPE, json.dumps({"database": new_schema}), user_id, parent_id, "📋",
+            )
+            db_id = str(page["id"])
+            titles = [t[:500] for t, _ in rows]
+            bases = list({_slugify(t or "row") or "row" for t in titles})
+            taken = {r["slug"] for r in await conn.fetch(
+                "SELECT slug FROM published_pages WHERE slug = ANY($1::text[])", bases)}
+            pending = [
+                {"slug": s_, "title": t, "ord": i + 1, "metadata": {"props": props, "db_row": db_id}}
+                for i, (s_, t, (_title, props)) in enumerate(zip(_import_slugs(titles, taken), titles, rows))
+            ]
+            for _attempt in range(4):
+                if not pending:
+                    break
+                made = {r["slug"] for r in await conn.fetch(
+                    _IMPORT_INSERT, json.dumps(pending), new_schema["row_type"], user_id, db_id)}
+                pending = [{**p, "slug": f"{_slugify(p['title'] or 'row') or 'row'}-{_random_suffix(8)}"}
+                           for p in pending if p["slug"] not in made]
+            if pending:
+                raise HTTPException(409, "Could not name the imported rows; try again")
+    return {**_db_dict(page, new_schema), "created": len(rows)}
 
 
 @router.post("/api/databases/{db_id}/import")

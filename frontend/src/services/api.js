@@ -952,6 +952,7 @@ export const api = {
     templates:     ()          => request('/api/databases/templates'),
     people:        ()          => request('/api/databases/people'),
     create:        (data)      => request('/api/databases', { method: 'POST', body: JSON.stringify(data) }),
+    fromCsv:       (data)      => pageWrite(request('/api/databases/from-csv', { method: 'POST', body: JSON.stringify(data) })),
     get:           (id)        => request(`/api/databases/${id}`, { fresh: true }),
     // The database and the first rows of a view in one request.
     open:          (id, { viewId, limit = 100 } = {}) => request(`/api/databases/${id}?rows=1&limit=${limit}${viewId ? `&view_id=${encodeURIComponent(viewId)}` : ''}`, { fresh: true }),

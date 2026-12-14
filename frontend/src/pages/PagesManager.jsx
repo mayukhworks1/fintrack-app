@@ -23,6 +23,7 @@ import {
   Layers, Folder, FolderInput, ShieldCheck, Timer,
   MoreHorizontal, EyeOff, Check, ArrowUpDown, Hash, Maximize2, Minimize2, Blocks, Puzzle, Database,
   ArrowLeft, History, Sparkles, LayoutTemplate, Smile, AlertTriangle,
+  FileUp,
 } from 'lucide-react'
 import Modal from '../components/Modal'
 import SkeletonList from '../components/SkeletonList'
@@ -3381,6 +3382,36 @@ export default function PagesManager() {
   const [cloning, setCloning] = useState(null)
   const [buildingRevenue, setBuildingRevenue] = useState(false)
 
+  // A spreadsheet (CSV) becomes a database in one step: the server works
+  // out each column's type, so repeating values such as Status or Area become
+  // coloured dropdowns, and every row is created.
+  const importFileRef = useRef(null)
+  const [importingFile, setImportingFile] = useState(false)
+  const handleImportFile = useStableCallback(async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || importingFile) return
+    if (/\.(xlsx|xls|numbers)$/i.test(file.name)) {
+      showToast('Save the sheet as CSV first (File, then Download or Export, then CSV), then import that file.', false)
+      return
+    }
+    if (file.size > 5_000_000) { showToast('That file is larger than 5 MB.', false); return }
+    setImportingFile(true)
+    try {
+      let text = await file.text()
+      // Tab-separated files (copied from a sheet) become CSV.
+      if (/\.tsv$/i.test(file.name) || (!text.includes(',') && text.includes('\t'))) {
+        text = text.split(/\r?\n/).map(line => line.split('\t').map(c => /[",\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c).join(',')).join('\n')
+      }
+      const title = file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Imported database'
+      const db = await api.databases.fromCsv({ title: title.charAt(0).toUpperCase() + title.slice(1), csv: text })
+      refreshList()
+      openPage(db)
+      showToast(`Imported ${db.created} row${db.created === 1 ? '' : 's'} into “${db.title}”`)
+    } catch (err) { showToast(friendlyError(err), false) }
+    finally { setImportingFile(false) }
+  })
+
   // A spreadsheet page of every project, filled from the workspace's own
   // invoices, projects and status board, opened straight away.
   const handleRevenueSheet = useStableCallback(async () => {
@@ -3629,6 +3660,12 @@ export default function PagesManager() {
           <button style={{ ...btnSecondary, padding:'9px 14px', borderRadius:10, fontSize:13, display:'flex', alignItems:'center', gap:6 }} onClick={handleRevenueSheet}
             disabled={buildingRevenue} title="A spreadsheet of every project with its status, billed, received, outstanding, costs and profit, filled from your data">
             <Table2 size={15} strokeWidth={2} /> {buildingRevenue ? 'Building…' : 'Revenue sheet'}
+          </button>
+          <input ref={importFileRef} type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values" hidden onChange={handleImportFile} aria-hidden="true" tabIndex={-1} />
+          <button style={{ ...btnSecondary, padding:'9px 14px', borderRadius:10, fontSize:13, display:'flex', alignItems:'center', gap:6 }}
+            onClick={()=>importFileRef.current?.click()} disabled={importingFile}
+            title="Turn a spreadsheet (CSV) into a database: columns, coloured dropdowns and every row, in one step">
+            <FileUp size={15} strokeWidth={2} /> {importingFile ? 'Importing…' : 'Import file'}
           </button>
           <button style={{ ...btnSecondary, padding:'9px 14px', borderRadius:10, fontSize:13, display:'flex', alignItems:'center', gap:6 }} onClick={()=>newPage('artifact')}>
             <Puzzle size={15} strokeWidth={2} /> New artifact
