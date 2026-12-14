@@ -3418,8 +3418,27 @@ export default function PagesManager() {
       finally { setImportingFile(false) }
       return
     }
-    if (/\.(xlsx|xls|numbers)$/i.test(file.name)) {
-      showToast('Save the sheet as CSV first (File, then Download or Export, then CSV), then import that file.', false)
+    // A workbook: every tab becomes its own database, in one go.
+    if (/\.xlsx$/i.test(file.name)) {
+      if (file.size > 10_000_000) { showToast('That file is larger than 10 MB.', false); return }
+      setImportingFile(true)
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        let bin = ''
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000))
+        const out = await api.databases.fromXlsx({ title: file.name.replace(/\.[^.]+$/, ''), data: btoa(bin) })
+        const dbs = out?.databases || []
+        refreshList()
+        if (dbs[0]) openPage(dbs[0])
+        showToast(dbs.length > 1
+          ? `Imported ${dbs.length} tabs (${dbs.map(d => d.title).join(', ')}) with ${out.created} rows`
+          : `Imported ${out.created} row${out.created === 1 ? '' : 's'} into “${dbs[0]?.title}”`)
+      } catch (err) { showToast(friendlyError(err), false) }
+      finally { setImportingFile(false) }
+      return
+    }
+    if (/\.(xls|numbers)$/i.test(file.name)) {
+      showToast('Save it as .xlsx (Excel) or CSV first, then import that file.', false)
       return
     }
     if (file.size > 5_000_000) { showToast('That file is larger than 5 MB.', false); return }
@@ -3688,10 +3707,10 @@ export default function PagesManager() {
             disabled={buildingRevenue} title="A spreadsheet of every project with its status, billed, received, outstanding, costs and profit, filled from your data">
             <Table2 size={15} strokeWidth={2} /> {buildingRevenue ? 'Building…' : 'Revenue sheet'}
           </button>
-          <input ref={importFileRef} type="file" accept=".csv,.tsv,.txt,.pptx,.ppt,.ppsx,.pdf,text/csv,text/tab-separated-values,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-powerpoint" hidden onChange={handleImportFile} aria-hidden="true" tabIndex={-1} />
+          <input ref={importFileRef} type="file" accept=".csv,.tsv,.txt,.xlsx,.pptx,.ppt,.ppsx,.pdf,text/csv,text/tab-separated-values,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden onChange={handleImportFile} aria-hidden="true" tabIndex={-1} />
           <button style={{ ...btnSecondary, padding:'9px 14px', borderRadius:10, fontSize:13, display:'flex', alignItems:'center', gap:6 }}
             onClick={()=>importFileRef.current?.click()} disabled={importingFile}
-            title="A spreadsheet (CSV) becomes a database; a PowerPoint or PDF becomes a page that shows its slides">
+            title="A spreadsheet (Excel or CSV) becomes a database, one per tab; a PowerPoint or PDF becomes a page that shows its slides">
             <FileUp size={15} strokeWidth={2} /> {importingFile ? 'Importing…' : 'Import file'}
           </button>
           <button style={{ ...btnSecondary, padding:'9px 14px', borderRadius:10, fontSize:13, display:'flex', alignItems:'center', gap:6 }} onClick={()=>newPage('artifact')}>

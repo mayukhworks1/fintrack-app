@@ -70,6 +70,12 @@ class FromCsvBody(BaseModel):
     parent_id: str | None = None
 
 
+class FromXlsxBody(BaseModel):
+    title: str = ""
+    data: str  # the workbook, base64
+    parent_id: str | None = None
+
+
 class CreateDatabaseBody(BaseModel):
     title: str = "Untitled database"
     template: str = "blank"
@@ -1009,7 +1015,58 @@ async def create_database_from_csv(body: FromCsvBody, request: Request, role: st
         raise _bad(exc)
     if len(grid) < 2:
         raise HTTPException(422, "The file needs a header row and at least one row")
-    header, data = grid[0], grid[1:]
+    parent_id = _uuid(body.parent_id) if body.parent_id else None
+    async with _pool().acquire() as conn:
+        await _ready(conn)
+        await _check_parent(conn, parent_id, user_id, auth_role)
+        return await _database_from_grid(conn, body.title, grid[0], grid[1:], parent_id, user_id)
+
+
+@router.post("/api/databases/from-xlsx")
+async def create_databases_from_xlsx(body: FromXlsxBody, request: Request, role: str = Depends(require_auth)):
+    """A whole workbook in one go: every tab becomes its own database, named
+    after the tab. Lines above each tab's table (a title, an "Updated" date,
+    totals) are skipped."""
+    import base64
+    import binascii
+
+    user_id, auth_role = _who(request, role)
+    if len(body.data or "") > 14_000_000:
+        raise HTTPException(413, "The file is too large (10 MB at most)")
+    try:
+        raw = base64.b64decode(body.data or "", validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(422, "The file could not be read")
+    try:
+        tabs = [(name, *D.find_header(rows)) for name, rows in D.parse_xlsx(raw)]
+    except D.SchemaError as exc:
+        raise _bad(exc)
+    tabs = [t for t in tabs if t[1] and t[2]]
+    if not tabs:
+        raise HTTPException(422, "No tab in the workbook has a header row and at least one row")
+    parent_id = _uuid(body.parent_id) if body.parent_id else None
+    made = []
+    async with _pool().acquire() as conn:
+        await _ready(conn)
+        await _check_parent(conn, parent_id, user_id, auth_role)
+        for name, header, data in tabs:
+            title = name if len(tabs) > 1 or not body.title else body.title
+            made.append(await _database_from_grid(conn, title, header, data, parent_id, user_id))
+    return {"databases": made, "created": sum(d["created"] for d in made)}
+
+
+async def _check_parent(conn, parent_id, user_id, auth_role) -> None:
+    if not parent_id:
+        return
+    parent = await conn.fetchrow(
+        "SELECT id, created_by, deleted_at FROM published_pages WHERE id = $1", parent_id)
+    if not parent:
+        raise HTTPException(404, "Parent page not found")
+    if not _owns(parent, user_id, auth_role):
+        raise HTTPException(403, "Access denied")
+
+
+async def _database_from_grid(conn, title, header, data, parent_id, user_id) -> dict:
     try:
         raw, mapping = D.infer_schema(header, data)
         schema = D.normalize_schema(raw)
@@ -1018,45 +1075,35 @@ async def create_database_from_csv(body: FromCsvBody, request: Request, role: st
         new_schema = D.normalize_schema(new_schema)
     except D.SchemaError as exc:
         raise _bad(exc)
-    title = (body.title or "").strip()[:500] or "Imported database"
-    parent_id = _uuid(body.parent_id) if body.parent_id else None
-    async with _pool().acquire() as conn:
-        await _ready(conn)
-        if parent_id:
-            parent = await conn.fetchrow(
-                "SELECT id, created_by, deleted_at FROM published_pages WHERE id = $1", parent_id)
-            if not parent:
-                raise HTTPException(404, "Parent page not found")
-            if not _owns(parent, user_id, auth_role):
-                raise HTTPException(403, "Access denied")
-        async with conn.transaction():
-            slug = await _unique_slug(conn, title)
-            page = await conn.fetchrow(
-                "INSERT INTO published_pages "
-                "  (slug, title, content_type, content, metadata, created_by, updated_by, parent_id, icon) "
-                "VALUES ($1, $2, $3, '', $4::jsonb, $5, $5, $6, $7) "
-                "RETURNING id, slug, title, icon, cover, content_type, is_published, metadata, "
-                "          created_by, deleted_at, parent_id",
-                slug, title, D.CONTENT_TYPE, json.dumps({"database": new_schema}), user_id, parent_id, "📋",
-            )
-            db_id = str(page["id"])
-            titles = [t[:500] for t, _ in rows]
-            bases = list({_slugify(t or "row") or "row" for t in titles})
-            taken = {r["slug"] for r in await conn.fetch(
-                "SELECT slug FROM published_pages WHERE slug = ANY($1::text[])", bases)}
-            pending = [
-                {"slug": s_, "title": t, "ord": i + 1, "metadata": {"props": props, "db_row": db_id}}
-                for i, (s_, t, (_title, props)) in enumerate(zip(_import_slugs(titles, taken), titles, rows))
-            ]
-            for _attempt in range(4):
-                if not pending:
-                    break
-                made = {r["slug"] for r in await conn.fetch(
-                    _IMPORT_INSERT, json.dumps(pending), new_schema["row_type"], user_id, db_id)}
-                pending = [{**p, "slug": f"{_slugify(p['title'] or 'row') or 'row'}-{_random_suffix(8)}"}
-                           for p in pending if p["slug"] not in made]
-            if pending:
-                raise HTTPException(409, "Could not name the imported rows; try again")
+    title = (title or "").strip()[:500] or "Imported database"
+    async with conn.transaction():
+        slug = await _unique_slug(conn, title)
+        page = await conn.fetchrow(
+            "INSERT INTO published_pages "
+            "  (slug, title, content_type, content, metadata, created_by, updated_by, parent_id, icon) "
+            "VALUES ($1, $2, $3, '', $4::jsonb, $5, $5, $6, $7) "
+            "RETURNING id, slug, title, icon, cover, content_type, is_published, metadata, "
+            "          created_by, deleted_at, parent_id",
+            slug, title, D.CONTENT_TYPE, json.dumps({"database": new_schema}), user_id, parent_id, "📋",
+        )
+        db_id = str(page["id"])
+        titles = [t[:500] for t, _ in rows]
+        bases = list({_slugify(t or "row") or "row" for t in titles})
+        taken = {r["slug"] for r in await conn.fetch(
+            "SELECT slug FROM published_pages WHERE slug = ANY($1::text[])", bases)}
+        pending = [
+            {"slug": s_, "title": t, "ord": i + 1, "metadata": {"props": props, "db_row": db_id}}
+            for i, (s_, t, (_title, props)) in enumerate(zip(_import_slugs(titles, taken), titles, rows))
+        ]
+        for _attempt in range(4):
+            if not pending:
+                break
+            made = {r["slug"] for r in await conn.fetch(
+                _IMPORT_INSERT, json.dumps(pending), new_schema["row_type"], user_id, db_id)}
+            pending = [{**p, "slug": f"{_slugify(p['title'] or 'row') or 'row'}-{_random_suffix(8)}"}
+                       for p in pending if p["slug"] not in made]
+        if pending:
+            raise HTTPException(409, "Could not name the imported rows; try again")
     return {**_db_dict(page, new_schema), "created": len(rows)}
 
 

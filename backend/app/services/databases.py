@@ -1326,3 +1326,150 @@ def infer_schema(header: list[str], rows: list[list[str]]) -> tuple[dict, list[d
             views.append({"id": f"v_{p['id']}", "name": f"By {p['name'].lower()}", "type": "board",
                           "group_by": p["id"], "card_props": [board["id"]] if board else []})
     return {"properties": props, "views": views}, mapping
+
+
+# ── Spreadsheet (.xlsx) reading ─────────────────────────────────────────────
+# A workbook is a zip of XML parts; reading it needs nothing beyond the
+# standard library. Every tab comes back as its own grid of text cells.
+
+_XLSX_NS = {
+    "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+    "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "rel": "http://schemas.openxmlformats.org/package/2006/relationships",
+}
+MAX_XLSX_BYTES = 10_000_000
+_XLSX_PART_LIMIT = 40_000_000   # unpacked size of any one part (zip-bomb guard)
+_XLSX_DATE_FMTS = set(range(14, 23)) | {45, 46, 47}
+_COL_RE = re.compile(r"([A-Z]+)")
+
+
+def _xlsx_col(ref: str) -> int:
+    m = _COL_RE.match(ref or "")
+    n = 0
+    for ch in (m.group(1) if m else "A"):
+        n = n * 26 + (ord(ch) - 64)
+    return n - 1
+
+
+def _xlsx_number(raw: str, is_date: bool) -> str:
+    try:
+        v = float(raw)
+    except ValueError:
+        return raw
+    if is_date and 0 < v < 2958466:
+        d = datetime(1899, 12, 30) + timedelta(days=v)
+        return d.date().isoformat() if d.hour == d.minute == 0 else d.strftime("%Y-%m-%d %H:%M")
+    if v.is_integer() and abs(v) < 1e15:
+        return str(int(v))
+    return f"{v:.10g}"
+
+
+def parse_xlsx(data: bytes) -> list[tuple[str, list[list[str]]]]:
+    """[(tab name, rows)] for every tab of a workbook, in tab order. Blank
+    rows are dropped; cells are text (dates as YYYY-MM-DD)."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    if len(data) > MAX_XLSX_BYTES:
+        raise SchemaError("The file is larger than 10 MB")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise SchemaError("This is not an .xlsx workbook")
+
+    def part(name: str):
+        try:
+            info = zf.getinfo(name)
+        except KeyError:
+            return None
+        if info.file_size > _XLSX_PART_LIMIT:
+            raise SchemaError("The workbook is too large to import")
+        try:
+            return ET.fromstring(zf.read(info))
+        except ET.ParseError:
+            raise SchemaError("The workbook could not be read")
+
+    def text_of(el) -> str:
+        return "".join(t.text or "" for t in el.iter(f"{{{_XLSX_NS['m']}}}t"))
+
+    book = part("xl/workbook.xml")
+    if book is None:
+        raise SchemaError("This is not an .xlsx workbook")
+    rels = part("xl/_rels/workbook.xml.rels")
+    targets = {}
+    if rels is not None:
+        for r in rels.findall("rel:Relationship", _XLSX_NS):
+            t = r.get("Target", "")
+            t = t.lstrip("/") if t.startswith("/") else "xl/" + t
+            targets[r.get("Id")] = t
+    sst = part("xl/sharedStrings.xml")
+    shared = [text_of(si) for si in sst.findall("m:si", _XLSX_NS)] if sst is not None else []
+    date_styles: list[bool] = []
+    styles = part("xl/styles.xml")
+    if styles is not None:
+        custom = {}
+        for nf in styles.findall("m:numFmts/m:numFmt", _XLSX_NS):
+            code = re.sub(r'"[^"]*"|\[[^\]]*\]', "", nf.get("formatCode", "")).lower()
+            custom[int(nf.get("numFmtId", "0"))] = bool(re.search(r"[dy]", code)) or "mmm" in code
+        for xf in styles.findall("m:cellXfs/m:xf", _XLSX_NS):
+            fid = int(xf.get("numFmtId", "0"))
+            date_styles.append(fid in _XLSX_DATE_FMTS or custom.get(fid, False))
+
+    out = []
+    for sh in book.findall("m:sheets/m:sheet", _XLSX_NS):
+        if sh.get("state") in ("hidden", "veryHidden"):
+            continue
+        ws = part(targets.get(sh.get(f"{{{_XLSX_NS['r']}}}id"), ""))
+        if ws is None:
+            continue
+        rows: list[list[str]] = []
+        for row in ws.iter(f"{{{_XLSX_NS['m']}}}row"):
+            cells: dict[int, str] = {}
+            for c in row.findall("m:c", _XLSX_NS):
+                kind, v = c.get("t", "n"), c.find("m:v", _XLSX_NS)
+                raw = v.text if v is not None and v.text is not None else ""
+                if kind == "s":
+                    val = shared[int(raw)] if raw.isdigit() and int(raw) < len(shared) else ""
+                elif kind == "inlineStr":
+                    is_ = c.find("m:is", _XLSX_NS)
+                    val = text_of(is_) if is_ is not None else ""
+                elif kind == "b":
+                    val = "TRUE" if raw == "1" else "FALSE"
+                elif kind in ("str", "e"):
+                    val = raw
+                else:
+                    s = int(c.get("s", "0") or 0)
+                    val = _xlsx_number(raw, s < len(date_styles) and date_styles[s]) if raw else ""
+                if val.strip():
+                    cells[_xlsx_col(c.get("r", ""))] = val.strip()
+            if cells:
+                width = max(cells) + 1
+                if width > 200:
+                    raise SchemaError("A tab has more than 200 columns")
+                rows.append([cells.get(i, "") for i in range(width)])
+                if len(rows) > MAX_IMPORT_ROWS + 20:
+                    raise SchemaError(f"A tab has more than {MAX_IMPORT_ROWS} rows")
+        out.append((sh.get("name") or "Sheet", rows))
+    return out
+
+
+def find_header(rows: list[list[str]]) -> tuple[list[str], list[list[str]]]:
+    """Split a tab into (header, data). Notes and summary lines above the
+    table (a title, an "Updated" date, totals) are skipped: the header is the
+    widest all-text row near the top, and the rows below it are the data."""
+    best, best_n = 0, 0
+    for i, r in enumerate(rows[:15]):
+        filled = [c for c in r if c.strip()]
+        if len(filled) < 2 or any(_CSV_NUM_RE.match(c.replace(",", "")) for c in filled):
+            continue
+        if len(filled) > best_n:
+            best, best_n = i, len(filled)
+    if not rows:
+        return [], []
+    header = rows[best]
+    while header and not header[-1].strip():
+        header = header[:-1]
+    width = len(header)
+    header = [h.strip() or f"Column {i + 1}" for i, h in enumerate(header)]
+    data = [(r + [""] * width)[:width] for r in rows[best + 1:]]
+    return header, [r for r in data if any(c.strip() for c in r)]

@@ -575,3 +575,87 @@ class TestFromCsv:
 
     def test_refuses_a_file_without_rows(self, db):
         assert fails(db, lambda: R.create_database_from_csv(R.FromCsvBody(csv="a,b\n"), req(db.alice), "editor")) == 422
+
+
+def _xlsx(tabs: dict[str, list[list]]) -> bytes:
+    """A minimal workbook, as Google Sheets / Excel write one: shared
+    strings, numbers, and a date-formatted cell (style 1)."""
+    import zipfile
+    strings: list[str] = []
+
+    def cell(ref, v):
+        if isinstance(v, tuple):  # ("date", serial)
+            return f'<c r="{ref}" s="1"><v>{v[1]}</v></c>'
+        if isinstance(v, (int, float)):
+            return f'<c r="{ref}"><v>{v}</v></c>'
+        strings.append(v)
+        return f'<c r="{ref}" t="s"><v>{len(strings) - 1}</v></c>'
+
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    rns = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        sheets, rels = [], []
+        for i, (name, rows) in enumerate(tabs.items(), 1):
+            xml_rows = "".join(
+                f'<row r="{r}">' + "".join(cell(f"{chr(65 + c)}{r}", v) for c, v in enumerate(row) if v != "") + "</row>"
+                for r, row in enumerate(rows, 1))
+            z.writestr(f"xl/worksheets/sheet{i}.xml", f"<worksheet {ns}><sheetData>{xml_rows}</sheetData></worksheet>")
+            sheets.append(f'<sheet name="{name}" sheetId="{i}" r:id="rId{i}"/>')
+            rels.append(f'<Relationship Id="rId{i}" Type="x" Target="worksheets/sheet{i}.xml"/>')
+        z.writestr("xl/workbook.xml", f"<workbook {ns} {rns}><sheets>{''.join(sheets)}</sheets></workbook>")
+        z.writestr("xl/_rels/workbook.xml.rels",
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   + "".join(rels) + "</Relationships>")
+        z.writestr("xl/styles.xml", f'<styleSheet {ns}><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>')
+        sst = "".join(f"<si><t>{x}</t></si>" for x in strings)
+        z.writestr("xl/sharedStrings.xml", f"<sst {ns}>{sst}</sst>")
+    return buf.getvalue()
+
+
+class TestFromXlsx:
+    BOOK = {
+        "Tracker": [
+            ["Updated", ("date", 46370)],
+            ["Live", 5, "Ongoing", 2],
+            [],
+            ["Area", "Activity", "Status", "Started", "Budget"],
+            ["Shopify AI agents", "Audit agent", "Live", ("date", 46300), 1200],
+            ["Own infrastructure", "VPS database server", "Ongoing", "", 0],
+            ["Process", "JSR pilot", "Live", "", 1.5],
+        ],
+        "July KRA plan": [
+            ["Objective: ship the agents"],
+            [],
+            ["KRA", "Target", "Owner"],
+            ["Agents live", "3 agents", "Mayukh"],
+            ["Pilot", "1 team", "Ujjwal"],
+        ],
+    }
+
+    def test_reads_every_tab_and_skips_lines_above_the_header(self):
+        tabs = D.parse_xlsx(_xlsx(self.BOOK))
+        assert [n for n, _ in tabs] == ["Tracker", "July KRA plan"]
+        header, data = D.find_header(tabs[0][1])
+        assert header == ["Area", "Activity", "Status", "Started", "Budget"]
+        assert data[0] == ["Shopify AI agents", "Audit agent", "Live", "2026-10-05", "1200"]
+        assert data[1][1] == "VPS database server" and data[2][4] == "1.5"
+        header, data = D.find_header(tabs[1][1])
+        assert header == ["KRA", "Target", "Owner"] and len(data) == 2
+
+    def test_refuses_a_file_that_is_not_a_workbook(self):
+        with pytest.raises(D.SchemaError):
+            D.parse_xlsx(b"not a zip")
+
+    def test_creates_one_database_per_tab(self, db):
+        import base64
+        body = R.FromXlsxBody(title="KRA tracker", data=base64.b64encode(_xlsx(self.BOOK)).decode())
+        out = db.call(lambda: R.create_databases_from_xlsx(body, req(db.alice), "editor"))
+        assert [d["title"] for d in out["databases"]] == ["Tracker", "July KRA plan"]
+        assert out["created"] == 5
+        q = db.call(lambda: R.query_rows(out["databases"][0]["id"], R.QueryBody(), req(db.alice), "editor"))
+        assert {r["title"] for r in q["rows"]} == {"Audit agent", "VPS database server", "JSR pilot"}
+
+    def test_refuses_bad_data(self, db):
+        assert fails(db, lambda: R.create_databases_from_xlsx(
+            R.FromXlsxBody(data="!!"), req(db.alice), "editor")) == 422
