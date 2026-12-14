@@ -8,8 +8,12 @@ import { usePageMeta } from '../../hooks/usePageMeta'
 // ---------------------------------------------------------------------------
 export const PV_THEME = `
 :root{--pv-bg:#f8fafc;--pv-card:#ffffff;--pv-ink:#0f172a;--pv-text:#374151;--pv-mute:#64748b;--pv-line:#e2e8f0;--pv-subtle:#f1f5f9;--pv-accent-soft:#eff6ff;color-scheme:light}
-@media (prefers-color-scheme: dark){:root{--pv-bg:#0b0e14;--pv-card:#131822;--pv-ink:#f1f5f9;--pv-text:#cbd5e1;--pv-mute:#8b95a7;--pv-line:#252c39;--pv-subtle:#1a2030;--pv-accent-soft:#16233f;color-scheme:dark}
-.md mark{background:#854d0e;color:#fef9c3}.md code{color:#f9a8d4}}
+@media (prefers-color-scheme: dark){:root:not([data-pv-theme="light"]){--pv-bg:#0b0e14;--pv-card:#131822;--pv-ink:#f1f5f9;--pv-text:#cbd5e1;--pv-mute:#8b95a7;--pv-line:#252c39;--pv-subtle:#1a2030;--pv-accent-soft:#16233f;color-scheme:dark}
+:root:not([data-pv-theme="light"]) 
+.md mark{background:#854d0e;color:#fef9c3}:root:not([data-pv-theme="light"]) .md code{color:#f9a8d4}}
+:root[data-pv-theme="dark"]{--pv-bg:#0b0e14;--pv-card:#131822;--pv-ink:#f1f5f9;--pv-text:#cbd5e1;--pv-mute:#8b95a7;--pv-line:#252c39;--pv-subtle:#1a2030;--pv-accent-soft:#16233f;color-scheme:dark}
+:root[data-pv-theme="dark"] 
+.md mark{background:#854d0e;color:#fef9c3}:root[data-pv-theme="dark"] .md code{color:#f9a8d4}
 body{background:var(--pv-bg)}
 @keyframes pv-spin{to{transform:rotate(360deg)}}
 @keyframes pv-shimmer{0%{background-position:-400px 0}100%{background-position:400px 0}}

@@ -47,7 +47,7 @@ html.dark .ft-blocks:not(.is-public), html.dark .ft-pop {
   --blk-accent: #2563eb;
 }
 @media (prefers-color-scheme: dark) {
-  .ft-blocks.is-public {
+  html:not([data-pv-theme="light"]) .ft-blocks.is-public {
     --blk-code-bg: #161b26;
     --blk-code-ink: #d6dbe4;
     --blk-t-gray: #9b9b9b; --blk-t-brown: #ba856f; --blk-t-orange: #d6884f; --blk-t-yellow: #d3a756; --blk-t-green: #5fb382;
@@ -57,6 +57,16 @@ html.dark .ft-blocks:not(.is-public), html.dark .ft-pop {
     --hl-keyword: #ff7ab2; --hl-string: #8bd49c; --hl-number: #f2b26b; --hl-comment: #7f8796; --hl-title: #79b8ff;
     --hl-attr: #c9a2ff; --hl-type: #5fd4c4; --hl-meta: #d0a98a; --hl-builtin: #82aaff;
   }
+}
+html[data-pv-theme="dark"] .ft-blocks.is-public {
+    --blk-code-bg: #161b26;
+    --blk-code-ink: #d6dbe4;
+    --blk-t-gray: #9b9b9b; --blk-t-brown: #ba856f; --blk-t-orange: #d6884f; --blk-t-yellow: #d3a756; --blk-t-green: #5fb382;
+    --blk-t-blue: #6c9ee0; --blk-t-purple: #a77fdb; --blk-t-pink: #d8649f; --blk-t-red: #e5675f;
+    --blk-b-gray: #262b36; --blk-b-brown: #3d3029; --blk-b-orange: #45311f; --blk-b-yellow: #433a22; --blk-b-green: #20352a;
+    --blk-b-blue: #1a3042; --blk-b-purple: #312842; --blk-b-pink: #3f2634; --blk-b-red: #432726; --blk-b-default: #1f2430;
+    --hl-keyword: #ff7ab2; --hl-string: #8bd49c; --hl-number: #f2b26b; --hl-comment: #7f8796; --hl-title: #79b8ff;
+    --hl-attr: #c9a2ff; --hl-type: #5fd4c4; --hl-meta: #d0a98a; --hl-builtin: #82aaff;
 }
 
 /* ── Document ─────────────────────────────────────────────────────────── */
@@ -240,6 +250,8 @@ html.dark .ft-blocks:not(.is-public), html.dark .ft-pop {
 .ft-blocks .ft-embed { margin: 8px 0; }
 .ft-blocks .ft-embed-frame { position: relative; width: 100%; border-radius: 6px; overflow: hidden; background: var(--blk-subtle); border: 1px solid var(--blk-line); }
 .ft-blocks .ft-embed-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+.ft-blocks .ft-embed-deck { margin: 14px 0; }
+.ft-blocks .ft-embed-deck.is-selected .ft-deck > div:first-child, .ft-blocks .ft-embed-deck.ProseMirror-selectednode .ft-deck > div:first-child { outline: 3px solid var(--blk-select); }
 .ft-blocks .ft-embed-shield { position: absolute; inset: 0; cursor: pointer; }
 .ft-blocks .ft-embed.is-selected .ft-embed-frame, .ft-blocks .ft-embed.ProseMirror-selectednode .ft-embed-frame { outline: 3px solid var(--blk-select); }
 .ft-blocks .ft-embed-caption { display: flex; gap: 10px; justify-content: space-between; font-size: 12px; color: var(--blk-mute); padding: 4px 2px 0; }

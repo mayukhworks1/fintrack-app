@@ -25,7 +25,7 @@ from typing import Annotated, Any
 from urllib.parse import quote
 
 from ..utils.http import shared_client
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
@@ -2346,7 +2346,7 @@ async def public_log_view(slug: str, body: LogViewBody, request: Request):
 
 
 @router.get("/api/public/pages/asset/{path:path}")
-async def public_page_asset(path: str):
+async def public_page_asset(path: str, as_: str | None = Query(None, alias="as")):
     """Serve a page attachment publicly — ONLY files under the `pages/` prefix.
 
     This is the public counterpart to /api/storage/file (which requires auth).
@@ -2357,6 +2357,9 @@ async def public_page_asset(path: str):
 
     if ".." in path or path.startswith("/") or not path.startswith("pages/"):
         raise HTTPException(400, "Invalid asset path")
+
+    if as_ == "pdf":
+        return await _asset_as_pdf(path)
 
     data = await storage.read_bytes(path)
     if data is None:
@@ -2380,6 +2383,38 @@ async def public_page_asset(path: str):
             **({} if content_type == "application/pdf" else {
                 "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'; sandbox",
             }),
+        },
+    )
+
+
+async def _asset_as_pdf(path: str) -> Response:
+    """A PowerPoint or Word attachment as PDF (converted once, then stored
+    beside the original), so the app shows it with its own slide player."""
+    from ..services import slides, storage
+
+    ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+    if ext not in slides.CONVERTIBLE:
+        raise HTTPException(400, "This file can't be shown as PDF")
+    pdf_path = f"{path}.pdf"
+    pdf = await storage.read_bytes(pdf_path)
+    if pdf is None:
+        data = await storage.read_bytes(path)
+        if data is None:
+            raise HTTPException(404, "Asset not found")
+        pdf = await slides.to_pdf(data, ext)
+        if pdf is None:
+            raise HTTPException(503, "The file couldn't be converted right now")
+        try:
+            await storage.upload_bytes(pdf, pdf_path, content_type="application/pdf")
+        except Exception:
+            pass  # still serve it; the next view converts again
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Cache-Control": "public, max-age=604800, immutable",
+            "Content-Disposition": "inline",
+            "X-Content-Type-Options": "nosniff",
         },
     )
 

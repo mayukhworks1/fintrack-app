@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { API_BASE_URL, getAuthToken } from '../services/api'
 
-async function fetchPdfBytes(url, signal) {
+export async function fetchPdfBytes(url, signal) {
   try {
     const direct = await fetch(url, { signal, credentials: 'omit' })
     if (direct.ok) return await direct.arrayBuffer()

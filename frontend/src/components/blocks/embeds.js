@@ -21,14 +21,26 @@ function parse(raw) {
 
 const host = (u) => u.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '')
 
+const officeViewer = (u) => `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(u.href)}`
+
 const PROVIDERS = [
+  // A presentation uploaded to a page: the server converts it to PDF and the
+  // app shows it with its own slide player (Microsoft's viewer is the fallback).
+  {
+    id: 'deck', label: 'Presentation', ratio: '16 / 9',
+    match(u) {
+      if (u.protocol !== 'https:' || !/\/api\/public\/pages\/asset\/pages\/[^?#]+\.(pptx?|ppsx?|odp)$/i.test(u.pathname)) return null
+      return `${u.origin}${u.pathname}?as=pdf`
+    },
+    fallback: officeViewer,
+  },
   // A PowerPoint, Word or Excel file at a public https address (a file
   // uploaded to a page is one): shown by Microsoft's free Office viewer.
   {
     id: 'office', label: 'Presentation', ratio: '16 / 10.2',
     match(u) {
       if (u.protocol !== 'https:' || !/\.(pptx?|ppsx?|docx?|xlsx?)$/i.test(u.pathname)) return null
-      return `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(u.href)}`
+      return officeViewer(u)
     },
   },
   // A PDF at a public https address: drawn page by page in the app.
@@ -109,12 +121,12 @@ export function resolveEmbed(raw) {
   if (!u) return null
   for (const p of PROVIDERS) {
     const src = p.match(u)
-    if (src) return { provider: p.id, label: p.label, src, ratio: p.ratio, height: p.height }
+    if (src) return { provider: p.id, label: p.label, src, ratio: p.ratio, height: p.height, ...(p.fallback ? { fallback: p.fallback(u) } : {}) }
   }
   return null
 }
 
-export const EMBED_PROVIDERS = [...PROVIDERS.map(p => p.label), 'FinTrack artifacts']
+export const EMBED_PROVIDERS = [...new Set(PROVIDERS.map(p => p.label)), 'FinTrack artifacts']
 
 /** Is this a file a page can show inline (PowerPoint, Word, Excel or PDF)? */
 export const SHOWABLE_FILE = /\.(pptx?|ppsx?|docx?|xlsx?|pdf)$/i

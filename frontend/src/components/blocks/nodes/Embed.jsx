@@ -1,11 +1,11 @@
-import { useEffect, useState, lazy, Suspense } from 'react'
+import { useCallback, useEffect, useState, lazy, Suspense } from 'react'
 import { Node, mergeAttributes } from '@tiptap/core'
 import { ReactNodeViewRenderer, NodeViewWrapper } from '@tiptap/react'
 import { resolveEmbed, resolvePageEmbed, safeHref, EMBED_SANDBOX, EMBED_PROVIDERS } from '../embeds'
 import { api } from '../../../services/api'
 import ArtifactFrame from '../../artifacts/ArtifactFrame'
 
-const PdfViewer = lazy(() => import('../../PdfViewer'))
+const SlideDeck = lazy(() => import('../../SlideDeck'))
 
 const frameStyle = (e) => (e.height ? { height: e.height } : { aspectRatio: e.ratio || '16 / 9' })
 
@@ -87,6 +87,8 @@ function EmbedView({ node, updateAttributes, deleteNode, editor, selected }) {
   const embed = page ? null : resolveEmbed(url)
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
+  const [deckFailed, setDeckFailed] = useState(false)
+  const onDeckFail = useCallback(() => setDeckFailed(true), [])
   const editable = editor.isEditable
 
   if (!url) {
@@ -131,25 +133,23 @@ function EmbedView({ node, updateAttributes, deleteNode, editor, selected }) {
     )
   }
 
-  if (embed.provider === 'pdf') {
+  if ((embed.provider === 'pdf' || embed.provider === 'deck') && !deckFailed) {
     return (
-      <NodeViewWrapper className={`ft-embed${selected ? ' is-selected' : ''}`} data-type="embed" data-provider="pdf" contentEditable={false}>
-        <div className="ft-embed-frame ft-embed-pdf" style={{ height: embed.height, display: 'flex', flexDirection: 'column' }}>
-          <Suspense fallback={null}><PdfViewer url={embed.src} /></Suspense>
-          {editable && !selected && <div className="ft-embed-shield" data-drag-handle="" />}
-        </div>
-        <div className="ft-embed-caption">
-          <span>{embed.label}</span>
-          <a href={safeHref(url) || undefined} target="_blank" rel="noopener noreferrer nofollow">Open ↗</a>
+      <NodeViewWrapper className={`ft-embed ft-embed-deck${selected ? ' is-selected' : ''}`} data-type="embed" data-provider={embed.provider} contentEditable={false}>
+        <div style={{ position: 'relative' }}>
+          <Suspense fallback={<div className="skeleton" style={{ aspectRatio: '16 / 9', borderRadius: 14 }} />}>
+            <SlideDeck url={embed.src} downloadHref={safeHref(url) || undefined} onFail={onDeckFail} />
+          </Suspense>
         </div>
       </NodeViewWrapper>
     )
   }
+  const frame = deckFailed && embed.fallback ? { ...embed, src: embed.fallback, ratio: '16 / 10.2' } : embed
 
   return (
     <NodeViewWrapper className={`ft-embed${selected ? ' is-selected' : ''}`} data-type="embed" data-provider={embed.provider} contentEditable={false}>
-      <div className="ft-embed-frame" style={frameStyle(embed)}>
-        <iframe src={embed.src} title={`${embed.label} embed`} loading="lazy" sandbox={EMBED_SANDBOX}
+      <div className="ft-embed-frame" style={frameStyle(frame)}>
+        <iframe src={frame.src} title={`${embed.label} embed`} loading="lazy" sandbox={EMBED_SANDBOX}
           allow="fullscreen; picture-in-picture; encrypted-media; clipboard-write" allowFullScreen
           referrerPolicy="strict-origin-when-cross-origin" />
         {/* While editing, a click should select the block rather than fall

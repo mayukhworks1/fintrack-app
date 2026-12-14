@@ -397,8 +397,43 @@ function FloatingShare() {
 // ---------------------------------------------------------------------------
 // Shell
 // ---------------------------------------------------------------------------
+// A visitor's light/dark choice for published pages. Until they pick one,
+// the page follows their device; the choice is remembered on this browser.
+function ThemeSwitch() {
+  const sysDark = () => !!window.matchMedia?.('(prefers-color-scheme: dark)').matches
+  const [mode, setMode] = useState(() => {
+    try { const v = localStorage.getItem('pv-theme'); if (v === 'light' || v === 'dark') return v } catch { /* storage off */ }
+    return null
+  })
+  const [dark, setDark] = useState(() => (mode ? mode === 'dark' : sysDark()))
+  useEffect(() => {
+    const root = document.documentElement
+    if (mode) root.setAttribute('data-pv-theme', mode)
+    else root.removeAttribute('data-pv-theme')
+    setDark(mode ? mode === 'dark' : sysDark())
+    return () => root.removeAttribute('data-pv-theme')
+  }, [mode])
+  const flip = () => {
+    const next = dark ? 'light' : 'dark'
+    try { localStorage.setItem('pv-theme', next) } catch { /* storage off */ }
+    setMode(next)
+  }
+  return (
+    <button type="button" onClick={flip} aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'} title={dark ? 'Light mode' : 'Dark mode'}
+      style={{ position: 'fixed', top: 'max(14px, env(safe-area-inset-top))', right: 'max(14px, env(safe-area-inset-right))', zIndex: 50,
+        width: 38, height: 38, borderRadius: 999, display: 'grid', placeItems: 'center', cursor: 'pointer',
+        border: '1px solid var(--pv-line)', background: 'color-mix(in srgb, var(--pv-card) 80%, transparent)', color: 'var(--pv-ink)',
+        backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)', boxShadow: '0 2px 10px rgba(0,0,0,.08)' }}>
+      {dark
+        ? <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.2M12 19.8V22M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2 12h2.2M19.8 12H22M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/></svg>
+        : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/></svg>}
+    </button>
+  )
+}
+
 function ViewerShell({ title, publishedAt, description, isHtml, contentType, content, fullWidth, children, above }) {
   const isDoc = contentType === 'doc'
+  const wide = contentType === 'csv' || contentType === 'database'
   const toc = contentType === 'markdown' ? extractTOC(content || '') : isDoc ? docHeadings(content || '') : []
   const showTOC = toc.length >= 3 && !fullWidth
   const wordCount = isDoc ? docWordCount(content || '') : content ? content.trim().split(/\s+/).filter(Boolean).length : 0
@@ -446,7 +481,10 @@ function ViewerShell({ title, publishedAt, description, isHtml, contentType, con
   return (
     <div style={{ minHeight: '100vh', background: 'var(--pv-bg)', fontFamily: 'var(--font-sans)', color: 'var(--pv-ink)' }}>
       <ReadingProgress />
-      <div style={{ maxWidth: isDoc && fullWidth ? 'none' : showTOC ? 1060 : contentType === 'csv' || contentType === 'database' ? 1240 : isDoc ? 768 : 820, margin: '0 auto', padding: isDoc && fullWidth ? '52px clamp(16px,6vw,96px) 80px' : '52px 24px 80px', display:'flex', gap:48, alignItems:'flex-start' }}>
+      <ThemeSwitch />
+      {/* Tables (databases, sheets) use the whole screen width; reading
+          pages keep a comfortable line length. */}
+      <div style={{ maxWidth: (isDoc && fullWidth) || wide ? 'none' : showTOC ? 1060 : isDoc ? 768 : 820, margin: '0 auto', padding: (isDoc && fullWidth) || wide ? '52px clamp(16px,3vw,48px) 80px' : '52px 24px 80px', display:'flex', gap:48, alignItems:'flex-start' }}>
         {/* Main content */}
         <div style={{ flex:1, minWidth:0 }}>
           {title && (
