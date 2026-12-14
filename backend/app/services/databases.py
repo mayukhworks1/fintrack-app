@@ -1154,10 +1154,64 @@ def _templates() -> dict[str, dict]:
                 ("Renew office lease", {"status": "o3", "due": -2, "tags": ["o2"]}),
             ],
         },
+        # Property names match a KRA / work-tracker sheet's headers, so a CSV
+        # of one imports with every column matched by name.
+        "work": {
+            "name": "Work tracker", "icon": "📋",
+            "description": "Activities by area with status, latest update, next step, who it waits on and target.",
+            "schema": {
+                "properties": [
+                    {"id": "title", "name": "Activity", "type": "title"},
+                    {"id": "area", "name": "Area", "type": "select", "options": []},
+                    {"id": "team", "name": "Client / team", "type": "text"},
+                    {"id": "status", "name": "Status", "type": "select", "options": _opts(
+                        ("Not started", "gray"), ("In progress", "blue"), ("In review", "purple"),
+                        ("On hold", "orange"), ("Blocked", "red"), ("Done", "green"),
+                        ("Ongoing", "brown"), ("To confirm", "yellow"))},
+                    {"id": "latest", "name": "Latest update", "type": "text"},
+                    {"id": "next", "name": "Next step", "type": "text"},
+                    {"id": "waiting", "name": "Waiting on", "type": "text"},
+                    {"id": "target", "name": "Target", "type": "text"},
+                    {"id": "commercials", "name": "Commercials", "type": "text"},
+                    {"id": "edited", "name": "Updated", "type": "last_edited_time"},
+                ],
+                "views": [
+                    {"id": "v_board", "name": "By status", "type": "board", "group_by": "status",
+                     "card_props": ["area", "team", "next"]},
+                    {"id": "v_all", "name": "All work", "type": "table"},
+                    {"id": "v_open", "name": "Open", "type": "table",
+                     "filter": {"op": "and", "rules": [{"prop": "status", "cmp": "neq", "value": "o6"}]}},
+                    {"id": "v_area", "name": "By area", "type": "board", "group_by": "area",
+                     "card_props": ["status", "next"]},
+                ],
+            },
+            "rows": [],
+        },
+        "kra": {
+            "name": "KRA plan", "icon": "🎯",
+            "description": "Steps of a KRA with weeks, what was asked, status, progress and the gap to close.",
+            "schema": {
+                "properties": [
+                    {"id": "title", "name": "Step", "type": "title"},
+                    {"id": "weeks", "name": "Weeks", "type": "text"},
+                    {"id": "asked", "name": "What was asked", "type": "text"},
+                    {"id": "status", "name": "Status", "type": "select", "options": _opts(
+                        ("Not started", "gray"), ("In progress", "blue"), ("Done", "green"))},
+                    {"id": "progress", "name": "Progress so far", "type": "text"},
+                    {"id": "gap", "name": "Gap / next", "type": "text"},
+                ],
+                "views": [
+                    {"id": "v_table", "name": "Plan", "type": "table"},
+                    {"id": "v_board", "name": "By status", "type": "board", "group_by": "status",
+                     "card_props": ["weeks", "gap"]},
+                ],
+            },
+            "rows": [],
+        },
     }
 
 
-TEMPLATE_KEYS = ("blank", "crm", "invoices", "projects", "content", "tasks")
+TEMPLATE_KEYS = ("blank", "crm", "invoices", "projects", "content", "tasks", "work", "kra")
 
 
 def template_list() -> list[dict]:
