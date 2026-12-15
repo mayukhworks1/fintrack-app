@@ -559,6 +559,69 @@ async def gateway_state(_role: str = Depends(require_superadmin)):
         "usage": _usage_out(views),
         "alerts": _alerts(cfg, limits, benched),
         "max_route_steps": gw.MAX_ROUTE_STEPS,
+        "activity": await _activity(),
+    }
+
+
+_SQL_ACTIVITY = """
+    SELECT provider, model,
+           max(ts) AS last_at,
+           max(ts) FILTER (WHERE status = 'ok') AS last_ok_at,
+           (array_agg(status ORDER BY ts DESC))[1] AS last_status,
+           count(*) FILTER (WHERE ts > now() - interval '24 hours') AS calls_24h,
+           count(*) FILTER (WHERE ts > now() - interval '24 hours' AND status = 'ok') AS ok_24h,
+           count(*) FILTER (WHERE ts > now() - interval '24 hours' AND status = 'failed') AS failed_24h
+      FROM ai_traces
+     WHERE ts > now() - interval '30 days' AND provider IS NOT NULL AND model IS NOT NULL
+     GROUP BY provider, model
+"""
+_SQL_RECENT = """
+    SELECT ts, task, provider, model, status, latency_ms, extra->>'attempt' AS attempt
+      FROM ai_traces
+     WHERE provider IS NOT NULL AND ts > now() - interval '30 days'
+     ORDER BY ts DESC, id DESC
+     LIMIT 10
+"""
+
+
+async def _activity() -> dict | None:
+    """Which provider and model answered last, and when each step of a chain
+    was last used (30 days back), for the routing screen."""
+    pool = get_pool()
+    if pool is None:
+        return None
+    try:
+        rows = await pool.fetch(_SQL_ACTIVITY)
+        recent = await pool.fetch(_SQL_RECENT)
+        return _activity_out(rows, recent)
+    except Exception:
+        # The screen works without it (an old database, a busy pool).
+        return None
+
+
+def _activity_out(rows, recent) -> dict:
+
+    def attempt(v):
+        try:
+            return int(v) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    calls = [{
+        "at": _iso(r["ts"]), "task": r["task"], "task_label": gw.task_label(r["task"]) if r["task"] else None,
+        "provider": r["provider"], "model": r["model"], "status": r["status"] or "ok",
+        "latency_ms": r["latency_ms"], "attempt": attempt(r["attempt"]),
+    } for r in recent]
+    return {
+        "steps": [{
+            "provider": r["provider"], "model": r["model"],
+            "last_at": _iso(r["last_at"]), "last_ok_at": _iso(r["last_ok_at"]),
+            "last_status": r["last_status"] or "ok",
+            "calls_24h": int(r["calls_24h"] or 0), "ok_24h": int(r["ok_24h"] or 0),
+            "failed_24h": int(r["failed_24h"] or 0),
+        } for r in rows],
+        "recent": calls,
+        "last_answer": next((c for c in calls if c["status"] == "ok"), None),
     }
 
 

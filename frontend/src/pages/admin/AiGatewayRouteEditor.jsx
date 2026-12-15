@@ -4,7 +4,7 @@
 // switch.
 import { useMemo, useState } from 'react'
 import { ArrowUp, ArrowDown, Trash2, Plus, GripVertical, AlertTriangle, Moon } from 'lucide-react'
-import { MAX_ROUTE_STEPS, MODEL_ID_RE, compact, localRouteWarnings, num } from './AiGatewayShared'
+import { MAX_ROUTE_STEPS, MODEL_ID_RE, agoText, compact, localRouteWarnings, num, priorityRole, stepState } from './AiGatewayShared'
 
 let stepSeq = 0
 
@@ -63,7 +63,10 @@ function modelHint(m) {
     .filter(Boolean).join(' · ')
 }
 
-export function RouteEditor({ uid, route, setRoute, providers, catalog = [], maxSteps = MAX_ROUTE_STEPS }) {
+const TONE_COLOR = { pos: 'var(--fin-positive)', warn: 'var(--fin-warning)', neg: 'var(--fin-negative)' }
+
+// activity: { steps: [{ provider, model, last_at, last_status, calls_24h, ok_24h, failed_24h }] }
+export function RouteEditor({ uid, route, setRoute, providers, catalog = [], maxSteps = MAX_ROUTE_STEPS, activity = null }) {
   const [dragging, setDragging] = useState(null)
   const [over, setOver] = useState(null)
   const warnings = useMemo(() => localRouteWarnings(route, providers, catalog), [route, providers, catalog])
@@ -80,6 +83,8 @@ export function RouteEditor({ uid, route, setRoute, providers, catalog = [], max
     ...r, { id: ++stepSeq, provider: r[r.length - 1]?.provider || providers[0]?.key || '', model: '', timeout: '', skip: true },
   ]))
   const listId = (key) => `${uid}-models-${key}`
+  const byProvider = useMemo(() => Object.fromEntries((providers || []).map(p => [p.key, p])), [providers])
+  const used = useMemo(() => Object.fromEntries((activity?.steps || []).map(a => [`${a.provider}|${a.model}`, a])), [activity])
 
   // Catalogue models first (they carry what the admin knows), then what the
   // provider offered at its last connection test.
@@ -123,8 +128,11 @@ export function RouteEditor({ uid, route, setRoute, providers, catalog = [], max
                   className="flex items-center gap-0.5 cursor-grab select-none" title="Drag to reorder" aria-hidden="true"
                   style={{ color: 'var(--text-3)' }}>
                   <GripVertical size={14} />
-                  <span className="w-6 h-6 rounded-md flex items-center justify-center text-[11px] font-bold"
-                    style={{ background: 'var(--card-bg)', color: 'var(--text-2)', border: '1px solid var(--border)' }}>{i + 1}</span>
+                  <span className="h-6 px-1.5 rounded-md flex items-center justify-center text-[11px] font-bold"
+                    title={priorityRole(i, route.length)}
+                    style={i === 0
+                      ? { background: 'var(--accent)', color: '#fff', minWidth: 28 }
+                      : { background: 'var(--card-bg)', color: 'var(--text-2)', border: '1px solid var(--border)', minWidth: 28 }}>P{i + 1}</span>
                 </span>
                 <select aria-label={`Provider for step ${i + 1}`} value={step.provider}
                   onChange={e => update(i, { provider: e.target.value })}
@@ -139,14 +147,32 @@ export function RouteEditor({ uid, route, setRoute, providers, catalog = [], max
                   placeholder="Model id, e.g. openai/gpt-oss-120b" spellCheck={false} autoComplete="off"
                   className="input text-xs py-1.5 font-mono" style={{ flex: '1 1 200px', minWidth: 0 }} />
                 <div className="flex gap-1 ml-auto">
-                  <button type="button" className="btn-icon" aria-label={`Move step ${i + 1} up`}
+                  <button type="button" className="btn-icon" aria-label={`Move step ${i + 1} up`} title="Higher priority"
                     disabled={i === 0} onClick={() => moveTo(i, i - 1)}><ArrowUp size={13} aria-hidden="true" /></button>
-                  <button type="button" className="btn-icon" aria-label={`Move step ${i + 1} down`}
+                  <button type="button" className="btn-icon" aria-label={`Move step ${i + 1} down`} title="Lower priority"
                     disabled={i === route.length - 1} onClick={() => moveTo(i, i + 1)}><ArrowDown size={13} aria-hidden="true" /></button>
                   <button type="button" className="btn-icon" aria-label={`Remove step ${i + 1}`}
                     disabled={route.length === 1} onClick={() => remove(i)}><Trash2 size={13} aria-hidden="true" /></button>
                 </div>
               </div>
+              {(() => {
+                const st = stepState(byProvider[step.provider], catalog.find(c => c.provider === step.provider && c.model === step.model.trim()))
+                const a = used[`${step.provider}|${step.model.trim()}`]
+                return (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-8 text-[11px]" style={{ color: 'var(--text-3)' }}>
+                    <span className="font-semibold" style={{ color: 'var(--text-2)' }}>{priorityRole(i, route.length)}</span>
+                    <span className="inline-flex items-center gap-1" style={{ color: TONE_COLOR[st.tone] }}>
+                      <span aria-hidden="true" className="inline-block w-1.5 h-1.5 rounded-full" style={{ background: 'currentColor' }} />{st.text}
+                    </span>
+                    {activity && (a
+                      ? <span title={a.last_at || undefined}>
+                          Last used {agoText(a.last_at)}{a.last_status !== 'ok' ? ` (${a.last_status === 'failed' ? 'failed' : a.last_status})` : ''}
+                          {a.calls_24h > 0 && <> · 24 h: {num(a.ok_24h)} answered{a.failed_24h ? `, ${num(a.failed_24h)} failed` : ''}</>}
+                        </span>
+                      : <span>Not used in the last 30 days</span>)}
+                  </div>
+                )
+              })()}
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pl-8 text-[11px]" style={{ color: 'var(--text-3)' }}>
                 <label className="inline-flex items-center gap-1.5">
                   <span>Timeout</span>
@@ -181,7 +207,7 @@ export function RouteEditor({ uid, route, setRoute, providers, catalog = [], max
           <Plus size={12} aria-hidden="true" /> Add step
         </button>
         <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>
-          {num(route.length)} of {num(maxSteps)} steps · drag a step by its number, or use the arrows
+          {num(route.length)} of {num(maxSteps)} steps · P1 is tried first, then P2, and so on · drag a step by its P number, or use the arrows
         </span>
       </div>
     </div>

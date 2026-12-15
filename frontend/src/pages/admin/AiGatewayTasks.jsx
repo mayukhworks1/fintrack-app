@@ -16,7 +16,7 @@ import { RouteEditor, routeProblem, sameRoute, toPayload, withIds } from './AiGa
 
 const CHAT_MARKERS = ['===ANSWER===', '===END===']
 
-export function AiGatewayTasks({ tasks, providers, catalog = [], v2 = false, defaultRoute = [], labels, readOnly, onChanged }) {
+export function AiGatewayTasks({ tasks, providers, catalog = [], v2 = false, defaultRoute = [], labels, readOnly, onChanged, activity = null }) {
   const [dialog, setDialog] = useState(null)
   const close = () => setDialog(null)
 
@@ -57,7 +57,7 @@ export function AiGatewayTasks({ tasks, providers, catalog = [], v2 = false, def
       </section>
 
       {dialog?.kind === 'settings' && (
-        <TaskSettingsModal task={dialog.task} providers={providers} catalog={catalog} v2={v2} defaultRoute={defaultRoute}
+        <TaskSettingsModal task={dialog.task} providers={providers} catalog={catalog} v2={v2} defaultRoute={defaultRoute} activity={activity}
           labels={labels} readOnly={readOnly} onClose={close} onSaved={() => { close(); onChanged() }} />
       )}
       {dialog?.kind === 'prompt' && (
@@ -122,7 +122,7 @@ function TaskRow({ task, labels, first, onOpen }) {
 
 // ── Settings: on/off, fallback chain ─────────────────────────────────────────
 
-function TaskSettingsModal({ task, providers, catalog, v2, defaultRoute, labels, readOnly, onClose, onSaved }) {
+function TaskSettingsModal({ task, providers, catalog, v2, defaultRoute, labels, readOnly, onClose, onSaved, activity }) {
   const toast = useToast()
   const uid = useDomId()
   const [enabled, setEnabled] = useState(Boolean(task.enabled))
@@ -188,7 +188,7 @@ function TaskSettingsModal({ task, providers, catalog, v2, defaultRoute, labels,
               Model suggestions come from the catalogue and each provider's last connection test.
             </p>
           </div>
-          <RouteEditor uid={uid} route={route} setRoute={setRoute} providers={providers} catalog={catalog} />
+          <RouteEditor uid={uid} route={route} setRoute={setRoute} providers={providers} catalog={catalog} activity={activity} />
           <button type="button" className="btn-ghost text-xs px-3 py-1.5" onClick={() => setRoute(withIds(task.default_route))}
             disabled={isDefault}>
             <RotateCcw size={12} aria-hidden="true" /> Reset to default route

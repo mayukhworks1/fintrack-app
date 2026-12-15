@@ -1,12 +1,12 @@
 // AI gateway › Routing & fallbacks: the global default chain, the circuit
 // breaker and its bench, then each task's own chain.
 import { useState } from 'react'
-import { Loader2, RotateCcw, Moon, Save, ShieldCheck } from 'lucide-react'
+import { Loader2, RotateCcw, Moon, Save, ShieldCheck, History, CheckCircle2, XCircle } from 'lucide-react'
 import { api } from '../../services/api'
 import { useToast } from '../../context/ToastContext'
 import { useConfirm } from '../../context/ConfirmContext'
 import { Badge } from './ui'
-import { EmptyState, Field, Notice, WarningList, istStamp, num, useDomId } from './AiGatewayShared'
+import { EmptyState, Field, Notice, WarningList, agoText, istStamp, num, useDomId } from './AiGatewayShared'
 import { RouteEditor, routeProblem, sameRoute, toPayload, withIds } from './AiGatewayRouteEditor'
 import { AiGatewayTasks } from './AiGatewayTasks'
 
@@ -21,11 +21,74 @@ function untilText(iso) {
 export function AiGatewayRouting({ data, labels, readOnly, onChanged }) {
   return (
     <div className="space-y-4">
+      <LastUsed activity={data.activity} labels={labels} defaultRoute={data.default_route || []} />
       <DefaultChain data={data} readOnly={readOnly} onChanged={onChanged} />
       <Breaker data={data} labels={labels} readOnly={readOnly} onChanged={onChanged} />
       <AiGatewayTasks tasks={data.tasks || []} providers={data.providers || []} catalog={data.catalog || []}
-        v2={Boolean(data.v2)} defaultRoute={data.default_route || []} labels={labels} readOnly={readOnly} onChanged={onChanged} />
+        v2={Boolean(data.v2)} defaultRoute={data.default_route || []} labels={labels} readOnly={readOnly} onChanged={onChanged}
+        activity={data.activity} />
     </div>
+  )
+}
+
+// Which provider and model answered last, and the latest calls with the
+// priority each was answered at, so a fallback in action is plain to see.
+function LastUsed({ activity, labels, defaultRoute }) {
+  const uid = useDomId()
+  if (!activity) return null
+  const last = activity.last_answer
+  const recent = activity.recent || []
+  const name = (c) => `${labels[c.provider] || c.provider} · ${c.model}`
+  const p = (c) => {
+    if (c.attempt) return `P${c.attempt}`
+    const i = defaultRoute.findIndex(s => s.provider === c.provider && s.model === c.model)
+    return i >= 0 ? `P${i + 1}` : null
+  }
+  return (
+    <section className="card space-y-3" aria-labelledby={`${uid}-title`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <History size={15} aria-hidden="true" style={{ color: 'var(--accent)' }} />
+        <h3 id={`${uid}-title`} className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Last used</h3>
+      </div>
+      {!last ? (
+        <p className="text-xs" style={{ color: 'var(--text-3)' }}>No AI request has been answered in the last 30 days.</p>
+      ) : (
+        <div className="rounded-lg px-3 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-1"
+          style={{ background: 'var(--accent-dim)', border: '1px solid var(--accent-soft)' }}>
+          {p(last) && <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-md" style={{ background: 'var(--accent)', color: '#fff' }}>{p(last)}</span>}
+          <span className="text-sm font-semibold break-all" style={{ color: 'var(--text-1)' }}>{name(last)}</span>
+          <span className="text-xs" style={{ color: 'var(--text-2)' }} title={istStamp(last.at)}>
+            answered {agoText(last.at)}{last.task_label ? ` · ${last.task_label}` : ''}{last.latency_ms != null ? ` · ${(last.latency_ms / 1000).toFixed(1)} s` : ''}
+          </span>
+          {last.attempt > 1 && (
+            <span className="text-xs" style={{ color: 'var(--fin-warning)' }}>
+              Fell back: P1{last.attempt > 2 ? `–P${last.attempt - 1}` : ''} did not answer
+            </span>
+          )}
+        </div>
+      )}
+      {recent.length > 0 && (
+        <div className="rounded-lg border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
+          <p className="text-[11px] font-semibold px-3 py-1.5" style={{ color: 'var(--text-3)', borderBottom: '1px solid var(--border)' }}>Latest calls</p>
+          <ul>
+            {recent.map((c, i) => {
+              const ok = c.status === 'ok'
+              return (
+                <li key={i} className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 px-3 py-1.5 text-xs"
+                  style={i ? { borderTop: '1px solid var(--border)' } : undefined}>
+                  {ok ? <CheckCircle2 size={13} aria-label="Answered" style={{ color: 'var(--fin-positive)' }} />
+                      : <XCircle size={13} aria-label="Failed" style={{ color: 'var(--fin-negative)' }} />}
+                  {p(c) && <span className="text-[10px] font-bold px-1 rounded" style={{ border: '1px solid var(--border)', color: 'var(--text-2)' }}>{p(c)}</span>}
+                  <span className="font-medium break-all" style={{ color: 'var(--text-1)' }}>{name(c)}</span>
+                  <span style={{ color: 'var(--text-3)' }}>{c.task_label || ''}</span>
+                  <span className="ml-auto" style={{ color: 'var(--text-3)' }} title={istStamp(c.at)}>{agoText(c.at)}</span>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -51,10 +114,10 @@ function DefaultChain({ data, readOnly, onChanged }) {
     try {
       const res = await api.admin.aiGateway.saveDefaultRoute(value)
       if (res?.default_route) setRoute(withIds(res.default_route))
-      toast(value === null ? 'Default chain back to the built-in one' : 'Default chain saved', 'success')
+      toast(value === null ? 'Priority back to the built-in order' : 'Priority order saved', 'success')
       onChanged()
     } catch (e) {
-      toast(e.message || 'Could not save the default chain', 'error')
+      toast(e.message || 'Could not save the priority order', 'error')
     } finally {
       setBusy('')
     }
@@ -65,12 +128,12 @@ function DefaultChain({ data, readOnly, onChanged }) {
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 id={`${uid}-title`} className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Global default chain</h3>
+            <h3 id={`${uid}-title`} className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Provider priority</h3>
             <Badge color={data.default_route_custom ? 'blue' : 'default'}>{data.default_route_custom ? 'Saved' : 'Built-in'}</Badge>
           </div>
           <p className="text-xs mt-0.5 leading-relaxed max-w-3xl" style={{ color: 'var(--text-3)' }}>
-            Serves every task without a chain of its own, and follows every task's own chain as the last line of fallback
-            (unless a task switches that off). Every AI feature therefore has at least this chain to fall back on.
+            P1 answers every AI request. If it fails, times out, is over a limit or is benched, P2 takes over, then P3, and so on.
+            Tasks without their own order use this one, and tasks with their own order fall back to it last.
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -80,13 +143,13 @@ function DefaultChain({ data, readOnly, onChanged }) {
           </button>
           <button type="button" className="btn-primary text-xs px-2.5 py-1" disabled={readOnly || Boolean(busy) || !dirty || Boolean(problem)}
             onClick={() => save(toPayload(route), 'save')}>
-            {busy === 'save' ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Save size={12} aria-hidden="true" />} Save chain
+            {busy === 'save' ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Save size={12} aria-hidden="true" />} Save order
           </button>
         </div>
       </div>
       <WarningList warnings={data.default_route_warnings} />
       <RouteEditor uid={uid} route={route} setRoute={setRoute} providers={data.providers || []} catalog={data.catalog || []}
-        maxSteps={data.max_route_steps || undefined} />
+        maxSteps={data.max_route_steps || undefined} activity={data.activity} />
       {!data.default_route_custom && builtIn.length > 0 && (
         <p className="text-[11px]" style={{ color: 'var(--text-3)' }}>Built in: {builtIn.map(s => s.model).join(' → ')}.</p>
       )}

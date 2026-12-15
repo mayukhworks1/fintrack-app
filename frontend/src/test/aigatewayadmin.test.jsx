@@ -318,12 +318,33 @@ describe('models', () => {
 })
 
 describe('routing & fallbacks', () => {
+  it('labels the order P1, P2… and shows what answered last', async () => {
+    const at = new Date(Date.now() - 4 * 60000).toISOString()
+    gw.get.mockResolvedValue(makeState({ activity: {
+      steps: [{ provider: 'groq', model: 'openai/gpt-oss-20b', last_at: at, last_ok_at: at, last_status: 'ok', calls_24h: 12, ok_24h: 11, failed_24h: 1 }],
+      recent: [
+        { at, task: 'chat', task_label: 'Assistant chat', provider: 'openrouter', model: 'openrouter/free', status: 'ok', latency_ms: 1200, attempt: 2 },
+        { at, task: 'chat', task_label: 'Assistant chat', provider: 'groq', model: 'openai/gpt-oss-20b', status: 'failed', latency_ms: 300, attempt: 1 },
+      ],
+      last_answer: { at, task: 'chat', task_label: 'Assistant chat', provider: 'openrouter', model: 'openrouter/free', status: 'ok', latency_ms: 1200, attempt: 2 },
+    } }))
+    mount('routing')
+    const last = (await screen.findByRole('heading', { name: 'Last used' })).closest('section')
+    expect(within(last).getAllByText(/openrouter\/free/).length).toBeGreaterThan(0)
+    expect(within(last).getByText(/Fell back: P1 did not answer/)).toBeInTheDocument()
+    const order = screen.getByRole('heading', { name: 'Provider priority' }).closest('section')
+    expect(within(order).getByText('P1')).toBeInTheDocument()
+    expect(within(order).getByText('Primary')).toBeInTheDocument()
+    expect(within(order).getByText(/Last used 4 min ago/)).toBeInTheDocument()
+    expect(within(order).getByText(/11 answered, 1 failed/)).toBeInTheDocument()
+  })
+
   it('saves the default chain with per-step options, reordered by dragging', async () => {
     gw.saveDefaultRoute.mockResolvedValue({ default_route: [ORFREE, G20] })
     mount('routing')
-    const section = (await screen.findByRole('heading', { name: 'Global default chain' })).closest('section')
+    const section = (await screen.findByRole('heading', { name: 'Provider priority' })).closest('section')
     const s = within(section)
-    expect(s.getByRole('button', { name: 'Save chain' })).toBeDisabled()
+    expect(s.getByRole('button', { name: 'Save order' })).toBeDisabled()
     // Drag step 2 onto step 1.
     const handle = s.getByLabelText('Model for step 2').closest('li').querySelector('[draggable]')
     const store = {}
@@ -334,7 +355,7 @@ describe('routing & fallbacks', () => {
     expect(s.getByLabelText('Model for step 1')).toHaveValue('openrouter/free')
     fireEvent.change(s.getByLabelText('Timeout for step 1 (seconds)'), { target: { value: '20' } })
     fireEvent.click(s.getByLabelText('Skip step 2 when over its limit'))
-    fireEvent.click(s.getByRole('button', { name: 'Save chain' }))
+    fireEvent.click(s.getByRole('button', { name: 'Save order' }))
     await waitFor(() => expect(gw.saveDefaultRoute).toHaveBeenCalledWith([
       { ...ORFREE, timeout_s: 20 }, { ...G20, skip_over_limit: false },
     ]))
@@ -342,7 +363,7 @@ describe('routing & fallbacks', () => {
 
   it('refuses a bad timeout or the same model twice', async () => {
     mount('routing')
-    const section = (await screen.findByRole('heading', { name: 'Global default chain' })).closest('section')
+    const section = (await screen.findByRole('heading', { name: 'Provider priority' })).closest('section')
     const s = within(section)
     fireEvent.change(s.getByLabelText('Timeout for step 1 (seconds)'), { target: { value: '500' } })
     expect(s.getByText(/the timeout is 5 to 120 seconds/)).toBeInTheDocument()
@@ -350,7 +371,7 @@ describe('routing & fallbacks', () => {
     fireEvent.change(s.getByLabelText('Provider for step 2'), { target: { value: 'groq' } })
     fireEvent.change(s.getByLabelText('Model for step 2'), { target: { value: 'openai/gpt-oss-20b' } })
     expect(s.getByText(/already in the chain/)).toBeInTheDocument()
-    expect(s.getByRole('button', { name: 'Save chain' })).toBeDisabled()
+    expect(s.getByRole('button', { name: 'Save order' })).toBeDisabled()
   })
 
   it('goes back to the built-in default chain', async () => {

@@ -1073,3 +1073,37 @@ class TestCallLog:
         monkeypatch.setattr(R, "get_pool", lambda: None)
         assert client.get(f"{BASE}/calls").status_code == 503
         assert client.get(f"{BASE}/calls/1").status_code == 503
+
+
+class TestActivity:
+    def test_last_answer_and_step_activity(self):
+        from datetime import datetime, timezone
+        import app.routers.ai_gateway as R
+        t1 = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
+        t0 = datetime(2026, 12, 15, 9, 59, tzinfo=timezone.utc)
+        recent = [
+            {"ts": t1, "task": "chat", "provider": "groq", "model": "m2", "status": "ok", "latency_ms": 900, "attempt": "2"},
+            {"ts": t0, "task": "chat", "provider": "openrouter", "model": "m1", "status": "failed", "latency_ms": 300, "attempt": "1"},
+        ]
+        rows = [{"provider": "groq", "model": "m2", "last_at": t1, "last_ok_at": t1, "last_status": "ok",
+                 "calls_24h": 3, "ok_24h": 3, "failed_24h": 0}]
+        out = R._activity_out(rows, recent)
+        assert out["last_answer"]["provider"] == "groq" and out["last_answer"]["attempt"] == 2
+        assert out["recent"][1]["status"] == "failed"
+        assert out["steps"][0]["calls_24h"] == 3 and out["steps"][0]["last_at"].startswith("2026-12-15")
+
+
+def test_activity_sql_runs_on_postgres(pg):
+    import app.routers.ai_gateway as R
+
+    async def go(pool):
+        await pool.execute(
+            "INSERT INTO ai_traces (endpoint, model, latency_ms, extra, task, provider, status) "
+            "VALUES ('x', 'm1', 300, '{\"attempt\": 1}'::jsonb, 'chat', 'openrouter', 'failed'),"
+            "       ('x', 'm2', 900, '{\"attempt\": 2}'::jsonb, 'chat', 'groq', 'ok')")
+        return R._activity_out(await pool.fetch(R._SQL_ACTIVITY), await pool.fetch(R._SQL_RECENT))
+
+    out = pg.run(go)
+    assert out["last_answer"]["provider"] == "groq" and out["last_answer"]["attempt"] == 2
+    by = {s["provider"]: s for s in out["steps"]}
+    assert by["openrouter"]["failed_24h"] == 1 and by["groq"]["ok_24h"] == 1

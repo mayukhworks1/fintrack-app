@@ -74,6 +74,35 @@ export function usage(used, cap, unit) {
 // "20 Oct 2026, 6:00 pm IST"
 export const istStamp = (iso) => formatIst(iso) || '—'
 
+// "just now", "4 min ago", "3 h ago", "2 days ago".
+export function agoText(iso, now = Date.now()) {
+  const t = new Date(iso).getTime()
+  if (!iso || !Number.isFinite(t)) return 'never'
+  const s = Math.max(0, Math.round((now - t) / 1000))
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`
+  const d = Math.floor(s / 86400)
+  return d === 1 ? 'yesterday' : `${d} days ago`
+}
+
+// Where a step stands right now: usable, benched, off or without a key.
+export function stepState(provider, entry) {
+  if (!provider) return { tone: 'neg', text: 'Unknown provider' }
+  if (provider.key_source === 'none') return { tone: 'neg', text: 'No API key' }
+  if (!provider.enabled) return { tone: 'neg', text: 'Provider off' }
+  if (entry && entry.enabled === false) return { tone: 'neg', text: 'Model off' }
+  if (provider.benched || entry?.benched) return { tone: 'warn', text: 'Benched (failing)' }
+  return { tone: 'pos', text: 'Ready' }
+}
+
+// The role of the step at index i in a chain of n steps.
+export function priorityRole(i, n) {
+  if (i === 0) return 'Primary'
+  if (i === n - 1 && n > 2) return 'Last resort'
+  return 'Fallback'
+}
+
 // "15 Oct, 2:05:12 pm" in IST, for dense tables.
 export function istShort(iso) {
   if (!iso) return '—'
