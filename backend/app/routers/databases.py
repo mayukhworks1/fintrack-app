@@ -36,6 +36,7 @@ instead of overwriting a newer schema.
 from __future__ import annotations
 
 import asyncio
+import re
 import json
 import uuid
 from datetime import datetime, timezone
@@ -68,6 +69,14 @@ class FromCsvBody(BaseModel):
     title: str = "Imported database"
     csv: str
     parent_id: str | None = None
+
+
+class SyncBody(BaseModel):
+    data: str | None = None      # an .xlsx workbook, base64
+    csv: str | None = None
+    url: str | None = None       # a Google Sheet anyone with the link can view
+    tab: str | None = None       # which tab of a workbook; by default the one named like the database
+    remove_missing: bool = True  # rows no longer in the sheet go to the trash
 
 
 class FromXlsxBody(BaseModel):
@@ -236,7 +245,18 @@ def _db_dict(row: Any, schema: dict) -> dict:
         "is_published": bool(row["is_published"]),
         "parent_id": str(row["parent_id"]) if T.field(row, "parent_id") else None,
         "database": _with_rev(schema, _revision(row["metadata"])),
+        "sync_source": _sync_source(row),
     }
+
+
+def _sync_source(row: Any) -> dict | None:
+    """Where the rows were last brought up to date from (a Google Sheet's id
+    and tab, or a file), for the "Update from sheet" button."""
+    try:
+        src = D._as_dict(row["metadata"]).get("sync_source")
+    except (KeyError, TypeError):
+        return None
+    return src if isinstance(src, dict) else None
 
 
 async def _unique_slug(conn, title: str) -> str:
@@ -1105,6 +1125,242 @@ async def _database_from_grid(conn, title, header, data, parent_id, user_id) -> 
         if pending:
             raise HTTPException(409, "Could not name the imported rows; try again")
     return {**_db_dict(page, new_schema), "created": len(rows)}
+
+
+# ---------------------------------------------------------------------------
+# Update from a spreadsheet
+# ---------------------------------------------------------------------------
+
+_SHEET_ID_RE = re.compile(r"docs\.google\.com/spreadsheets/d/([A-Za-z0-9_-]{20,100})")
+_SHEET_LIMIT = 10_000_000
+
+
+def sheet_id(url: str | None) -> str | None:
+    m = _SHEET_ID_RE.search(url or "")
+    return m.group(1) if m else None
+
+
+async def _fetch_google_sheet(sid: str) -> bytes:
+    """The sheet as .xlsx from Google's export link. Works for a sheet shared
+    as "anyone with the link can view"; a private one answers with a
+    sign-in page, which is refused here in plain words."""
+    import httpx
+
+    url = f"https://docs.google.com/spreadsheets/d/{sid}/export?format=xlsx"
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=30.0, max_redirects=5) as client:
+            async with client.stream("GET", url) as res:
+                host = res.url.host or ""
+                if not (host == "docs.google.com" or host.endswith(".googleusercontent.com")):
+                    raise HTTPException(422, "Google answered from an unexpected address")
+                if res.status_code in (401, 403, 404):
+                    raise HTTPException(422, _PRIVATE_SHEET)
+                if res.status_code >= 400:
+                    raise HTTPException(502, f"Google refused the download ({res.status_code}); try again")
+                buf = bytearray()
+                async for chunk in res.aiter_bytes():
+                    buf += chunk
+                    if len(buf) > _SHEET_LIMIT:
+                        raise HTTPException(413, "The sheet is larger than 10 MB")
+    except httpx.HTTPError:
+        raise HTTPException(502, "Could not reach Google Sheets; try again")
+    if not bytes(buf[:2]) == b"PK":
+        raise HTTPException(422, _PRIVATE_SHEET)
+    return bytes(buf)
+
+
+_PRIVATE_SHEET = ("This Google Sheet is private. In Google Sheets choose Share, then General access: "
+                  "Anyone with the link (Viewer), or download it as .xlsx and update from the file.")
+
+
+def _pick_tab(tabs: list, want: str | None, db_title: str, prop_names: set[str]):
+    """The tab to update from: the one asked for, else the one named like the
+    database, else the one whose header shares most columns with it."""
+    if not tabs:
+        return None
+    norm = lambda v: re.sub(r"\s+", " ", (v or "").strip().lower())  # noqa: E731
+    if want:
+        return next((t for t in tabs if norm(t[0]) == norm(want)), None)
+    named = next((t for t in tabs if norm(t[0]) == norm(db_title)), None)
+    if named or len(tabs) == 1:
+        return named or tabs[0]
+
+    def overlap(t):
+        header, _ = D.find_header(t[1])
+        return len({norm(h) for h in header} & prop_names)
+    return max(tabs, key=overlap)
+
+
+_SYNC_INSERT = """
+INSERT INTO published_pages
+  (slug, title, content_type, content, metadata, created_by, updated_by, parent_id, position)
+SELECT u.slug, u.title, $2, '', u.metadata, $3, $3, $4, u.pos
+  FROM jsonb_to_recordset($1::jsonb) AS u(slug text, title text, metadata jsonb, pos float8)
+ON CONFLICT (slug) DO NOTHING
+RETURNING slug
+"""
+
+
+def plan_sync(schema: dict, header: list[str], data: list[list[str]]) -> list[dict]:
+    """The import mapping that lays a sheet over an existing database: a
+    column goes to the property of the same name; a new column becomes a new
+    property of the type its values suggest. The title column is matched by
+    name, else it is the one the sheet's own layout points to."""
+    norm = lambda v: re.sub(r"\s+", " ", (v or "").strip().lower())  # noqa: E731
+    by_name = {norm(p["name"]): p for p in schema["properties"] if p["type"] not in D.COMPUTED_TYPES}
+    title_prop = next((p for p in schema["properties"] if p["type"] == "title"), None)
+    raw, guessed = D.infer_schema(header, data)
+    guessed_type = {}
+    raw_by_id = {p["id"]: p for p in raw["properties"]}
+    for m in guessed:
+        guessed_type[m["column"]] = raw_by_id.get(m["prop"], {}).get("type", "text")
+    mapping, taken = [], set()
+    for i, h in enumerate(header):
+        prop = by_name.get(norm(h))
+        if prop and prop["id"] not in taken:
+            mapping.append({"column": i, "prop": prop["id"]})
+            taken.add(prop["id"])
+    if title_prop and title_prop["id"] not in taken:
+        col = next((m["column"] for m in guessed if m["prop"] == "title"), None)
+        if col is not None and all(m["column"] != col for m in mapping):
+            mapping.append({"column": col, "prop": title_prop["id"]})
+            taken.add(title_prop["id"])
+    if not title_prop or title_prop["id"] not in taken:
+        raise D.SchemaError(f"The sheet has no column for “{title_prop['name'] if title_prop else 'Name'}”, "
+                            "the column rows are matched by")
+    mapped = {m["column"] for m in mapping}
+    for i, h in enumerate(header):
+        if i in mapped or not (h or "").strip():
+            continue
+        t = guessed_type.get(i, "text")
+        mapping.append({"column": i, "new_type": "text" if t == "title" else t, "name": h})
+    return mapping
+
+
+@router.post("/api/databases/{db_id}/sync")
+async def sync_from_sheet(db_id: DbId, body: SyncBody, request: Request, role: str = Depends(require_auth)):
+    """Bring a database up to date with a spreadsheet, in place: the same page,
+    link and views. Rows are matched by their title: a matched row takes the
+    sheet's values, a new one is added, and (unless remove_missing is off) a
+    row no longer in the sheet goes to the trash, where it can be restored.
+    Rows follow the sheet's order. A Google Sheet link is remembered, so the
+    next update is one click."""
+    import base64
+    import binascii
+
+    user_id, auth_role = _who(request, role)
+    sid = sheet_id(body.url) if body.url else None
+    if body.url and not sid:
+        raise HTTPException(422, "That is not a Google Sheets link")
+    try:
+        if sid:
+            tabs = D.parse_xlsx(await _fetch_google_sheet(sid))
+        elif body.data:
+            if len(body.data) > 14_000_000:
+                raise HTTPException(413, "The file is too large (10 MB at most)")
+            try:
+                raw = base64.b64decode(body.data, validate=True)
+            except (binascii.Error, ValueError):
+                raise HTTPException(422, "The file could not be read")
+            tabs = D.parse_xlsx(raw)
+        elif body.csv:
+            if len(body.csv) > 5_000_000:
+                raise HTTPException(413, "The file is too large (5 MB at most)")
+            tabs = [("CSV", D.parse_csv(body.csv))]
+        else:
+            raise HTTPException(422, "Send a Google Sheet link, an .xlsx file or a CSV")
+    except D.SchemaError as exc:
+        raise _bad(exc)
+
+    async with _pool().acquire() as conn:
+        await _ready(conn)
+        async with conn.transaction():
+            db, schema = await _load_db(conn, db_id, user_id, auth_role, writing=True, lock="FOR UPDATE")
+            rev = _revision(db["metadata"])
+            names = {re.sub(r"\s+", " ", p["name"].strip().lower()) for p in schema["properties"]}
+            tab = _pick_tab(tabs, body.tab, db["title"] or "", names)
+            if tab is None:
+                raise HTTPException(422, f"The workbook has no tab named “{(body.tab or '')[:60]}”")
+            header, data = D.find_header(tab[1])
+            if not header or not data:
+                raise HTTPException(422, f"The “{tab[0][:60]}” tab has no header row and rows under it")
+            try:
+                mapping = plan_sync(schema, header, data)
+                new_schema, plan = D.plan_import(schema, header, mapping)
+                rows = D.import_rows(new_schema, data, plan)
+                new_schema = D.normalize_schema(new_schema)
+            except D.SchemaError as exc:
+                raise _bad(exc)
+            synced_ids = [p["id"] for _c, p in plan if p["type"] != "title"]
+
+            scope, sargs = _scope_sql(auth_role, user_id, 2)
+            existing = await conn.fetch(
+                "SELECT p.id, p.title FROM published_pages p "
+                f"WHERE p.parent_id = $1 AND p.deleted_at IS NULL{scope} ORDER BY p.position, p.created_at",
+                db_id, *sargs)
+            key = lambda t: re.sub(r"\s+", " ", (t or "").strip().lower())  # noqa: E731
+            pool_by_key: dict[str, list] = {}
+            for r in existing:
+                pool_by_key.setdefault(key(r["title"]), []).append(str(r["id"]))
+
+            updates, inserts = [], []
+            for i, (title, props) in enumerate(rows):
+                pos = (i + 1) * 1024.0
+                bucket = pool_by_key.get(key(title))
+                if bucket:
+                    clean, _drop = _split_props(new_schema, props)
+                    rm = [pid for pid in synced_ids if pid not in clean]
+                    updates.append({"id": bucket.pop(0), "title": title[:500], "props": clean, "rm": rm, "position": pos})
+                else:
+                    inserts.append((title[:500], props, pos))
+            leftover = [rid for ids in pool_by_key.values() for rid in ids]
+
+            now = datetime.now(timezone.utc)
+            if updates:
+                scope_u, sargs_u = _scope_sql(auth_role, user_id, 5)
+                await conn.execute(
+                    "UPDATE published_pages p SET title = u.title, position = u.position, "
+                    "  metadata = " + _MERGE_PROPS.format(set="u.props", drop="u.rm") + ", "
+                    "  updated_at = $3, updated_by = $4 "
+                    "FROM jsonb_to_recordset($1::jsonb) AS u(id uuid, title text, props jsonb, rm text[], position float8) "
+                    f"WHERE p.id = u.id AND p.parent_id = $2 AND p.deleted_at IS NULL{scope_u}",
+                    json.dumps(updates), db_id, now, user_id, *sargs_u)
+            if inserts:
+                titles = [t for t, _p, _pos in inserts]
+                bases = list({_slugify(t or "row") or "row" for t in titles})
+                taken = {r["slug"] for r in await conn.fetch(
+                    "SELECT slug FROM published_pages WHERE slug = ANY($1::text[])", bases)}
+                pending = [{"slug": s_, "title": t, "pos": pos, "metadata": {"props": props, "db_row": db_id}}
+                           for s_, (t, props, pos) in zip(_import_slugs(titles, taken), inserts)]
+                for _attempt in range(4):
+                    if not pending:
+                        break
+                    made = {r["slug"] for r in await conn.fetch(
+                        _SYNC_INSERT, json.dumps(pending), new_schema["row_type"], user_id, db_id)}
+                    pending = [{**p, "slug": f"{_slugify(p['title'] or 'row') or 'row'}-{_random_suffix(8)}"}
+                               for p in pending if p["slug"] not in made]
+                if pending:
+                    raise HTTPException(409, "Could not name the new rows; try again")
+            removed = 0
+            if body.remove_missing and leftover:
+                doomed = [r["id"] for r in await conn.fetch(_DESCEND_MANY + scope, leftover, *sargs)]
+                await conn.execute("UPDATE published_pages SET deleted_at = $1 WHERE id = ANY($2::uuid[])", now, doomed)
+                removed = len(leftover)
+                try:
+                    await collab.close_pages([str(i) for i in doomed])
+                except Exception:
+                    pass
+            saved = (await _save_schema(conn, db_id, new_schema, user_id, rev)
+                     if new_schema != schema else _with_rev(new_schema, rev))
+            source = {"kind": "google_sheet", "sheet_id": sid, "tab": tab[0][:100],
+                      "remove_missing": bool(body.remove_missing), "synced_at": now.isoformat()} if sid else \
+                     {"kind": "file", "tab": tab[0][:100], "synced_at": now.isoformat()}
+            await conn.execute(
+                "UPDATE published_pages SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{sync_source}', $2::jsonb), "
+                "updated_at = $3 WHERE id = $1", db_id, json.dumps(source), now)
+    await invalidate_public_rows(db_id)
+    return {"ok": True, "tab": tab[0], "updated": len(updates), "added": len(inserts),
+            "removed": removed, "kept": len(leftover) - removed, "database": saved, "source": source}
 
 
 @router.post("/api/databases/{db_id}/import")

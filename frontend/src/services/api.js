@@ -954,6 +954,7 @@ export const api = {
     create:        (data)      => request('/api/databases', { method: 'POST', body: JSON.stringify(data) }),
     fromCsv:       (data)      => pageWrite(request('/api/databases/from-csv', { method: 'POST', body: JSON.stringify(data) })),
     fromXlsx:      (data)      => pageWrite(request('/api/databases/from-xlsx', { method: 'POST', body: JSON.stringify(data) })),
+    sync:          (id, data)  => request(`/api/databases/${id}/sync`, { method: 'POST', body: JSON.stringify(data), timeout: 90000 }, 0),
     get:           (id)        => request(`/api/databases/${id}`, { fresh: true }),
     // The database and the first rows of a view in one request.
     open:          (id, { viewId, limit = 100 } = {}) => request(`/api/databases/${id}?rows=1&limit=${limit}${viewId ? `&view_id=${encodeURIComponent(viewId)}` : ''}`, { fresh: true }),

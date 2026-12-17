@@ -10,6 +10,7 @@ import BoardView from './BoardView'
 import GalleryView from './GalleryView'
 import CalendarView from './CalendarView'
 import CsvImportDialog from './CsvImportDialog'
+import SheetSyncDialog from './SheetSyncDialog'
 import RowPeek, { rowIsBlank } from './RowPeek'
 import { FilterMenu, PropertiesMenu, SortMenu, newRule } from './ViewMenus'
 import {
@@ -106,6 +107,9 @@ export default function DatabaseView({ pageId, onOpenRow, isMobile }) {
   const [people, setPeople] = useState([])
   const [menu, setMenu] = useState(null) // 'filter' | 'sort' | 'props' | 'add-view' | 'more'
   const [importOpen, setImportOpen] = useState(false)
+  const [syncOpen, setSyncOpen] = useState(false)
+  const [syncSource, setSyncSource] = useState(null)
+  const [syncing, setSyncing] = useState(false)
   const [search, setSearch] = useState('')
   const [isPublished, setIsPublished] = useState(false)
   const [peek, setPeek] = useState(null) // { id, created }
@@ -150,6 +154,7 @@ export default function DatabaseView({ pageId, onOpenRow, isMobile }) {
       schemaRef.current = s
       setSchema(s)
       setIsPublished(!!db.is_published)
+      setSyncSource(db.sync_source || null)
       const vid = s.views.some(v => v.id === pick) ? pick : s.default_view
       setViewId(vid)
       if (query) {
@@ -549,6 +554,7 @@ export default function DatabaseView({ pageId, onOpenRow, isMobile }) {
             <button type="button" className="fdb-btn" aria-label="More database actions" aria-expanded={menu === 'more'} onClick={() => setMenu(m => (m === 'more' ? null : 'more'))}>⋯</button>
             {menu === 'more' && (
               <Popover onClose={() => setMenu(null)} label="Database actions" align="right">
+                <button type="button" className="fdb-item" onClick={() => { setMenu(null); setSyncOpen(true) }}><span className="g">⟳</span>Update from Google Sheet or Excel…</button>
                 <button type="button" className="fdb-item" onClick={() => { setMenu(null); setImportOpen(true) }}><span className="g">⇪</span>Import CSV…</button>
                 <button type="button" className="fdb-item" onClick={exportCsv}><span className="g">⇩</span>Export CSV</button>
                 <div className="fdb-sep" />
@@ -558,6 +564,28 @@ export default function DatabaseView({ pageId, onOpenRow, isMobile }) {
               </Popover>
             )}
           </span>
+          {syncSource?.kind === 'google_sheet' && (
+            <button type="button" className="fdb-btn" disabled={syncing} title="Bring the rows up to date with the linked Google Sheet"
+              onClick={async () => {
+                setSyncing(true)
+                try {
+                  const res = await api.databases.sync(pageId, {
+                    url: `https://docs.google.com/spreadsheets/d/${syncSource.sheet_id}/edit`,
+                    tab: syncSource.tab || undefined, remove_missing: syncSource.remove_missing !== false,
+                  })
+                  if (res?.database) adopt(res.database)
+                  if (res?.source) setSyncSource(res.source)
+                  const parts = [`${res?.updated ?? 0} updated`, `${res?.added ?? 0} added`]
+                  if (res?.removed) parts.push(`${res.removed} moved to Trash`)
+                  if (toast) toast(`Up to date with the sheet: ${parts.join(', ')}`, 'success')
+                  else say(`Up to date: ${parts.join(', ')}`)
+                  runQuery(0)
+                } catch (e) { fail(e?.message || 'Could not update from the sheet') }
+                finally { setSyncing(false) }
+              }}>
+              {syncing ? 'Updating…' : '⟳ Update from sheet'}
+            </button>
+          )}
           <button type="button" className="fdb-btn primary" onClick={() => addRow()}>New</button>
         </div>
       </div>
@@ -589,6 +617,16 @@ export default function DatabaseView({ pageId, onOpenRow, isMobile }) {
           onOpenPage={onOpenRow ? (row) => { cells.flushAll(); onOpenRow(row) } : undefined} />
       )}
 
+      <SheetSyncDialog open={syncOpen} onClose={() => setSyncOpen(false)} dbId={pageId} source={syncSource}
+        onSynced={res => {
+          if (res?.database) adopt(res.database)
+          if (res?.source) setSyncSource(res.source)
+          const parts = [`${res?.updated ?? 0} updated`, `${res?.added ?? 0} added`]
+          if (res?.removed) parts.push(`${res.removed} moved to Trash`)
+          if (toast) toast(`Up to date with “${res?.tab}”: ${parts.join(', ')}`, 'success')
+          else say(`Up to date: ${parts.join(', ')}`)
+          runQuery(0)
+        }} />
       <CsvImportDialog open={importOpen} onClose={() => setImportOpen(false)} dbId={pageId} schema={schema}
         onImported={res => {
           if (res?.database) adopt(res.database)

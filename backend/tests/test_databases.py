@@ -659,3 +659,84 @@ class TestFromXlsx:
     def test_refuses_bad_data(self, db):
         assert fails(db, lambda: R.create_databases_from_xlsx(
             R.FromXlsxBody(data="!!"), req(db.alice), "editor")) == 422
+
+
+class TestSync:
+    BEFORE = {"Tracker": [
+        ["Area", "Activity", "Status", "Commercials"],
+        ["Client delivery", "Development (retainer)", "Ongoing", "1.6k / retainer"],
+        ["Process", "JSR pilot", "Done", ""],
+        ["Process", "Old task", "Done", ""],
+    ]}
+    AFTER = {"Tracker": [
+        ["Updated", ("date", 46370)],
+        [],
+        ["Area", "Activity", "Status", "Commercials", "Waiting on"],
+        ["Own infrastructure", "VPS database server", "Ongoing", "", "Nobody"],
+        ["Client delivery", "Development (retainer)", "Ongoing", "₹1.6 lakh retainer", ""],
+        ["Process", "JSR pilot", "In review", "", "Sakshi"],
+    ]}
+
+    def _make(self, db):
+        import base64
+        body = R.FromXlsxBody(title="Tracker", data=base64.b64encode(_xlsx(self.BEFORE)).decode())
+        return db.call(lambda: R.create_databases_from_xlsx(body, req(db.alice), "editor"))["databases"][0]
+
+    def _rows(self, db, out):
+        q = db.call(lambda: R.query_rows(out["id"], R.QueryBody(), req(db.alice), "editor"))
+        return q["rows"]
+
+    def test_updates_in_place_adds_new_and_trashes_missing(self, db):
+        import base64
+        made = self._make(db)
+        res = db.call(lambda: R.sync_from_sheet(made["id"], R.SyncBody(data=base64.b64encode(_xlsx(self.AFTER)).decode()),
+                                                req(db.alice), "editor"))
+        assert (res["updated"], res["added"], res["removed"]) == (2, 1, 1)
+        props = {p["name"]: p for p in res["database"]["properties"]}
+        assert "Waiting on" in props
+        status = props["Status"]
+        rows = self._rows(db, made)
+        assert [r["title"] for r in sorted(rows, key=lambda r: r["position"])] == \
+            ["VPS database server", "Development (retainer)", "JSR pilot"]
+        dev = next(r for r in rows if r["title"] == "Development (retainer)")
+        assert dev["props"][props["Commercials"]["id"]] == "₹1.6 lakh retainer"
+        jsr = next(r for r in rows if r["title"] == "JSR pilot")
+        review = next(o["id"] for o in status["options"] if o["name"] == "In review")
+        assert jsr["props"][status["id"]] == review
+        # the same link: the database itself is unchanged
+        assert db.page(made["id"])["content_type"] == "database"
+
+    def test_keeps_missing_rows_when_asked(self, db):
+        import base64
+        made = self._make(db)
+        res = db.call(lambda: R.sync_from_sheet(made["id"], R.SyncBody(
+            data=base64.b64encode(_xlsx(self.AFTER)).decode(), remove_missing=False), req(db.alice), "editor"))
+        assert res["removed"] == 0 and res["kept"] == 1
+        assert len(self._rows(db, made)) == 4
+
+    def test_a_google_sheet_link_is_fetched_and_remembered(self, db, monkeypatch):
+        made = self._make(db)
+        seen = []
+
+        async def fake(sid):
+            seen.append(sid)
+            return _xlsx(self.AFTER)
+        monkeypatch.setattr(R, "_fetch_google_sheet", fake)
+        url = "https://docs.google.com/spreadsheets/d/1h8HEQni-iAfiYqnxRJT6rpGFakZq4ixnFLruFykavMs/edit?gid=0#gid=0"
+        res = db.call(lambda: R.sync_from_sheet(made["id"], R.SyncBody(url=url), req(db.alice), "editor"))
+        assert seen == ["1h8HEQni-iAfiYqnxRJT6rpGFakZq4ixnFLruFykavMs"] and res["added"] == 1
+        meta = db.page(made["id"])["metadata"]
+        meta = json.loads(meta) if isinstance(meta, str) else meta
+        assert meta["sync_source"]["sheet_id"] == seen[0] and meta["sync_source"]["tab"] == "Tracker"
+
+    def test_refuses_a_sheet_without_the_title_column(self, db):
+        made = self._make(db)
+        bad = "Area,Status\nProcess,Done\n"
+        assert fails(db, lambda: R.sync_from_sheet(made["id"], R.SyncBody(csv=bad), req(db.alice), "editor")) == 422
+        assert fails(db, lambda: R.sync_from_sheet(made["id"], R.SyncBody(url="https://example.com/x"), req(db.alice), "editor")) == 422
+
+
+def test_sheet_id_parsing():
+    assert R.sheet_id("https://docs.google.com/spreadsheets/d/1h8HEQni-iAfiYqnxRJT6rpGFakZq4ixnFLruFykavMs/edit#gid=0") \
+        == "1h8HEQni-iAfiYqnxRJT6rpGFakZq4ixnFLruFykavMs"
+    assert R.sheet_id("https://evil.example/spreadsheets/d/abc") is None
