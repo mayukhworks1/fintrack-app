@@ -564,6 +564,10 @@ export default function DatabaseView({ pageId, onOpenRow, isMobile }) {
               </Popover>
             )}
           </span>
+          {syncSource?.kind !== 'google_sheet' && (
+            <button type="button" className="fdb-btn" title="Bring the rows up to date with a Google Sheet or an Excel file"
+              onClick={() => setSyncOpen(true)}>⟳ Update from sheet</button>
+          )}
           {syncSource?.kind === 'google_sheet' && (
             <button type="button" className="fdb-btn" disabled={syncing} title="Bring the rows up to date with the linked Google Sheet"
               onClick={async () => {
