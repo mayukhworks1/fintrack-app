@@ -5228,6 +5228,19 @@ html.theme-reveal::view-transition-new(root) { z-index: 2; }
 /* In-app PDF pages (components/PdfViewer.jsx). */
 .pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 8px 8px 16px; }
 .pdf-page { background: #fff; border-radius: 6px; box-shadow: 0 2px 12px rgba(0,0,0,.25); max-width: 100%; height: auto; }
+/* A PDF page with its selectable text layer (pdf.js), so text can be copied. */
+.pdf-page-wrap { position: relative; max-width: 100%; flex: none; }
+.pdf-page-wrap .pdf-page { display: block; }
+.pdf-page-wrap .textLayer { position: absolute; inset: 0; overflow: clip; line-height: 1; text-align: initial; opacity: 1;
+  -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; z-index: 0;
+  -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+.pdf-page-wrap .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+.pdf-page-wrap .textLayer > :not(.markedContent), .pdf-page-wrap .textLayer .markedContent span:not(.markedContent) { z-index: 1; }
+.pdf-page-wrap .textLayer span.markedContent { top: 0; height: 0; }
+.pdf-page-wrap .textLayer ::selection { background: rgba(37, 99, 235, .3); }
+.pdf-page-wrap .textLayer br::selection { background: transparent; }
+.pdf-page-wrap .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.pdf-page-wrap .textLayer.selecting .endOfContent { top: 0; }
 
 /* Drawers never scroll sideways on a phone: a long value or a fixed-width
    control used to widen the form past the screen and push it off the left. */

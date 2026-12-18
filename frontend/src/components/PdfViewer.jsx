@@ -51,16 +51,37 @@ export default function PdfViewer({ url, onFail }) {
           const base = page.getViewport({ scale: 1 })
           const scale = width / base.width
           const vp = page.getViewport({ scale: scale * dpr })
+          const cssW = Math.floor(base.width * scale)
+          const cssH = Math.floor(base.height * scale)
+          // A page is its drawing plus an invisible text layer laid exactly
+          // over it, so text can be selected and copied as in any PDF reader.
+          const wrap = document.createElement('div')
+          wrap.className = 'pdf-page-wrap'
+          wrap.style.width = `${cssW}px`
+          wrap.style.height = `${cssH}px`
+          wrap.style.setProperty('--scale-factor', String(scale))
+          wrap.style.setProperty('--total-scale-factor', String(scale))
           const canvas = document.createElement('canvas')
           canvas.width = Math.floor(vp.width)
           canvas.height = Math.floor(vp.height)
-          canvas.style.width = `${Math.floor(base.width * scale)}px`
-          canvas.style.height = `${Math.floor(base.height * scale)}px`
-          canvas.setAttribute('role', 'img')
-          canvas.setAttribute('aria-label', `Page ${n} of ${doc.numPages}`)
+          canvas.style.width = `${cssW}px`
+          canvas.style.height = `${cssH}px`
+          canvas.setAttribute('aria-hidden', 'true')
           canvas.className = 'pdf-page'
-          host.appendChild(canvas)
+          const text = document.createElement('div')
+          text.className = 'textLayer'
+          text.setAttribute('aria-label', `Page ${n} of ${doc.numPages}`)
+          wrap.appendChild(canvas)
+          wrap.appendChild(text)
+          host.appendChild(wrap)
           await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise
+          try {
+            await new pdfjs.TextLayer({
+              textContentSource: page.streamTextContent(),
+              container: text,
+              viewport: page.getViewport({ scale }),
+            }).render()
+          } catch { /* a scanned page has no text; the picture still shows */ }
         }
       } catch (e) {
         if (cancelled || e?.name === 'AbortError') return
