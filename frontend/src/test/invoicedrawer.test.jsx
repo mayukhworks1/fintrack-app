@@ -195,3 +195,37 @@ describe('Web invoices drawer', () => {
     expect(api.webInvoices.delete).not.toHaveBeenCalled()
   })
 })
+
+describe('scanning an invoice with AI', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('maps the milestone to an option, moves a due date to follow-up and attaches the scanned file on create', async () => {
+    api.invoices.parse.mockResolvedValue({ fields: {
+      invoice_number: 'WM/26-27/531', milestone: 'Advance 50%', remark: '2027-01-01', amount_raised: 187500,
+    } })
+    api.invoices.create.mockResolvedValue({ id: 'recNew', fields: {} })
+    api.invoices.upload.mockResolvedValue({ attachments: [{ name: 'inv.pdf' }] })
+    const onSaved = vi.fn()
+    const { container } = render(
+      <InvoiceDrawer open invoice={null} prefill={null} options={{ milestones: ['Advance', 'Final'] }}
+        onClose={() => {}} onSaved={onSaved} onDeleted={() => {}} />)
+    const file = new File(['%PDF-1.4'], 'inv.pdf', { type: 'application/pdf' })
+    fireEvent.change(document.querySelector('input[accept=".pdf,.png,.jpg,.jpeg,.webp"]'), { target: { files: [file] } })
+    expect(await screen.findByText(/attached as the Invoice PDF when you save/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Create invoice/ }))
+    await waitFor(() => expect(api.invoices.upload).toHaveBeenCalledWith('recNew', 'Invoice PDF', file))
+    const payload = api.invoices.create.mock.calls[0][0]
+    expect(payload.milestone).toBe('Advance')
+    expect(String(payload.next_followup)).toMatch(/^2027-01-01/)
+    expect(payload.remark || '').not.toContain('2027-01-01')
+    expect(onSaved).toHaveBeenCalled()
+  })
+
+  it('stops a milestone that is not an option before the table refuses it', async () => {
+    render(<InvoiceDrawer open invoice={null} prefill={{ milestone: 'Kickoff', invoice_number: 'X1' }}
+      options={{ milestones: ['Advance', 'Final'] }} onClose={() => {}} onSaved={() => {}} onDeleted={() => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Create invoice/ }))
+    expect(await screen.findByText(/isn’t one of the options/)).toBeInTheDocument()
+    expect(api.invoices.create).not.toHaveBeenCalled()
+  })
+})

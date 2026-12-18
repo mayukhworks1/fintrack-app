@@ -7,6 +7,27 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AttachmentUploadField, Field, SelectInput, SuggestInput } from './ui'
 import { EMPTY_FORM, INVOICE_PARSE_FIELD_LABELS, STATUSES, buildInvoiceScalarPayload, isRetainerCategory, normalizeInvoiceFormForCompare } from './utils'
 
+const squash = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9%]+/g, ' ').trim()
+
+/** The allowed option a value read from a document means: the same words,
+ *  one inside the other ("Advance 50%" → "Advance"), else the option sharing
+ *  the most words. null when nothing fits. */
+export function matchOption(value, options) {
+  const v = squash(value)
+  if (!v || !options?.length) return null
+  const exact = options.find(o => squash(o) === v)
+  if (exact) return exact
+  const inside = options.filter(o => { const q = squash(o); return q && (v.includes(q) || q.includes(v)) })
+  if (inside.length) return inside.sort((a, b) => squash(b).length - squash(a).length)[0]
+  const words = new Set(v.split(' ').filter(w => w.length > 2))
+  let best = null, score = 0
+  for (const o of options) {
+    const n = squash(o).split(' ').filter(w => words.has(w)).length
+    if (n > score) { best = o; score = n }
+  }
+  return best
+}
+
 export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onClose, onSaved, onDeleted, options = {} }) {
   const { userEmail, authRole, isEmailAuth, hasPerm } = useAuth()
   const isEdit = Boolean(invoice?.id)
@@ -24,6 +45,7 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
   const [parseError, setParseError]= useState('')
   const [parseApplied, setParseApplied] = useState([])
   const parseFileRef = useRef(null)
+  const scannedFile = useRef(null)   // the document the AI read; attached as the Invoice PDF on create
   const currentRecordId = invoice?.id || workingRecordId
   const paidSelected = form.payment_status === 'Paid'
   const projectOptions    = options.projects    || []
@@ -93,13 +115,26 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
     setParseNote('')
     setParseError('')
     setParseApplied([])
+    scannedFile.current = null
   }, [open, invoice?.id])
 
   const set  = k => v   => setForm(f => ({ ...f, [k]: v }))
   const setE = k => ev  => setForm(f => ({ ...f, [k]: ev.target.value }))
 
+  // Milestone is a fixed list in the invoice table: a value outside it is
+  // refused by the table, so it is caught here in plain words first.
+  function milestoneProblem() {
+    if (!form.milestone || !milestoneOptions.length || milestoneOptions.includes(form.milestone)) return ''
+    const fit = matchOption(form.milestone, milestoneOptions)
+    return fit
+      ? `Milestone “${form.milestone}” isn’t one of the options. Did you mean “${fit}”? Pick it from the list.`
+      : `Milestone “${form.milestone}” isn’t one of the options (${milestoneOptions.slice(0, 6).join(', ')}${milestoneOptions.length > 6 ? '…' : ''}). Pick one from the list or leave it blank.`
+  }
+
   async function persistDraftRecord() {
     if (currentRecordId) return currentRecordId
+    const badMilestone = milestoneProblem()
+    if (badMilestone) throw new Error(badMilestone)
     const payload = {
       ...buildInvoiceScalarPayload(form),
       payment_status:  form.payment_status === 'Paid' && (!String(form.amount_received).trim() || !form.cleared_date) ? 'Pending' : form.payment_status,
@@ -131,10 +166,28 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
       setError('Cleared date is required when status is Paid')
       return
     }
+    const badMilestone = milestoneProblem()
+    if (badMilestone) { setError(badMilestone); return }
     setSaving(true); setError('')
     try {
       const payload = buildInvoiceScalarPayload(form, { isEdit, paymentOnly })
-      const saved = currentRecordId ? await api.invoices.update(currentRecordId, payload) : await api.invoices.create(payload)
+      let saved = currentRecordId ? await api.invoices.update(currentRecordId, payload) : await api.invoices.create(payload)
+      // The document the AI read is the invoice itself: attach it, so it
+      // is not uploaded a second time by hand.
+      const file = scannedFile.current
+      const savedId = saved?.id || currentRecordId
+      if (file && savedId && !(form.invoice_pdf || []).length) {
+        try {
+          const up = await api.invoices.upload(savedId, 'Invoice PDF', file)
+          scannedFile.current = null
+          if (up?.attachments) saved = { ...saved, fields: { ...(saved?.fields || {}), 'Invoice PDF': up.attachments } }
+        } catch (e) {
+          setInitialForm(form)
+          setError(`Invoice saved, but attaching the scanned file failed: ${e.message || 'upload error'}. Attach it under Invoice PDF.`)
+          if (!currentRecordId && savedId) setWorkingRecordId(savedId)
+          return
+        }
+      }
       setInitialForm(form)
       onSaved(saved)
     } catch (e) {
@@ -175,6 +228,21 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
         milestone:       'milestone',
         raised_by:       'raised_by',
         remark:          'remark',
+        next_followup:   'next_followup',
+      }
+      scannedFile.current = file
+      // A select field takes only its own options: the read value is mapped
+      // onto one, or left for the user to pick.
+      let milestoneNote = ''
+      if (fields.milestone && milestoneOptions.length) {
+        const fit = matchOption(fields.milestone, milestoneOptions)
+        if (!fit) milestoneNote = ` Milestone “${fields.milestone}” is not one of your options, so pick one.`
+        fields.milestone = fit || ''
+      }
+      // A bare date in the remark is the due date: it belongs in Next follow-up.
+      if (typeof fields.remark === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fields.remark.trim())) {
+        if (!form.next_followup) fields.next_followup = fields.remark.trim()
+        delete fields.remark
       }
       const next = { ...form }
       const applied = []
@@ -184,7 +252,7 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
         if (val == null || val === '') continue
         const cur = form[formKey]
         const isEmpty = cur === '' || cur === null || cur === undefined || cur === 'Pending'
-        if (formKey === 'payment_status' || isEmpty) {
+        if (formKey === 'payment_status' || formKey === 'next_followup' || isEmpty) {
           const normalised = (formKey.endsWith('_date') && typeof val === 'string')
             ? val.slice(0, 10)
             : val
@@ -199,7 +267,8 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
       }
       setForm(next)
       setParseApplied(applied)
-      setParseNote(`AI filled ${filled} field${filled !== 1 ? 's' : ''} — please review and correct`)
+      const attachNote = (form.invoice_pdf || []).length ? '' : ' The file will be attached as the Invoice PDF when you save.'
+      setParseNote(`AI filled ${filled} field${filled !== 1 ? 's' : ''} — please review and correct.${attachNote}${milestoneNote}`)
     } catch (e) {
       const status = e.status
       const msg = status === 400 ? e.message               // our explicit error (bad file, unreadable PDF, etc.)
