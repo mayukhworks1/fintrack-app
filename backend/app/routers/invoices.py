@@ -17,7 +17,7 @@ from datetime import date as _date, datetime, timezone
 from ..db import postgres as _pg
 from ..models import InvoiceFieldsBase
 from ..services import invoice_query as iq
-from ..services.invoice import InvoiceService
+from ..services.invoice import InvoiceService, PicklistError
 from ..services.invoice_query import InvoiceQuery, QueryError, build_query
 from ..services.shared_views import _js_string
 from ..utils.csv_safe import csv_safe_cell
@@ -46,6 +46,16 @@ async def _check_mutation_rate(request: Request) -> None:
             detail="Too many invoice mutations — limited to 60/min. Try again shortly.",
             headers={"Retry-After": "60"},
         )
+
+
+async def _check_picklists(fields: dict) -> None:
+    check = getattr(InvoiceService(), "check_picklists", None)
+    if check is None:
+        return
+    try:
+        await check(fields)
+    except PicklistError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 def _validate_amounts(fields: dict) -> None:
@@ -683,6 +693,7 @@ async def create_invoice(body: InvoiceFields, request: Request, role: str = Depe
         scoped_email = owner_scope_email(request)
         if scoped_email:
             fields["Raised By"] = await InvoiceService().resolve_raised_by(scoped_email)
+        await _check_picklists(fields)
         _validate_amounts(fields)
         _validate_paid_invoice(fields)
         result = await InvoiceService().create_invoice(fields)
@@ -735,6 +746,7 @@ async def update_invoice(
             if not is_record_owner(existing, scoped_email):
                 raise HTTPException(status_code=404, detail="Invoice not found")
             fields["Raised By"] = await svc.resolve_raised_by(scoped_email)
+        await _check_picklists(fields)
         _validate_amounts(fields)
         _validate_paid_invoice(fields)
         try:

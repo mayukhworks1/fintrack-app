@@ -1327,7 +1327,12 @@ def _regex_extract_invoice(text: str) -> dict:
     if m:
         client = m.group(1).strip().splitlines()[0].strip()
         if len(client) > 3:
-            out["project"] = client
+            out["client_name"] = client
+
+    # ── Project, when the invoice names one ("Project : PMS") ──────────────
+    m = re.search(r'Project\s*[:\-]\s*([^\n,]{2,60})', text, re.IGNORECASE)
+    if m:
+        out["project"] = m.group(1).strip()
 
     # ── Description (first line-item description) ──────────────────────────
     # Format:  1  Website Development\nSome description\n998314  Amount
@@ -1369,9 +1374,11 @@ Return ONLY valid JSON inside ===ANSWER=== / ===END=== markers. No prose outside
 
 _INVOICE_SCHEMA = """{
   "invoice_number": "e.g. WM/26-27/049 — strip # prefix, or null",
-  "project": "client company name from Bill To section, or null",
+  "client_name": "client company name from the Bill To section, or null",
+  "project": "project name only if the invoice names one (e.g. 'Project : PMS' gives PMS), else null",
   "description": "service type and description (first line item), or null",
   "raised_date": "Invoice Date as YYYY-MM-DD (convert from DD/MM/YYYY), or null",
+  "due_date": "payment due date as YYYY-MM-DD, or null",
   "cleared_date": "payment cleared date as YYYY-MM-DD, or null",
   "amount_raised": sub_total_before_gst_as_plain_number_or_null,
   "amount_with_tax": grand_total_including_gst_as_plain_number_or_null,
@@ -1379,7 +1386,7 @@ _INVOICE_SCHEMA = """{
   "payment_status": "Paid if paid, Pending if unpaid, or null",
   "milestone": "project phase e.g. April 2026 50%, Advance, or null",
   "raised_by": "issuer person name if mentioned, or null",
-  "remark": "due date or payment terms if relevant, or null"
+  "remark": "payment terms if relevant (not a date), or null"
 }"""
 
 
@@ -1488,11 +1495,68 @@ async def parse_invoice_document(content: bytes, filename: str, mime_type: str) 
         if k in REGEX_AUTHORITATIVE or k not in clean:
             clean[k] = v
 
-    # Map _due_date hint → remark field (e.g. "Due: 2026-05-15") if not already set
-    if "_due_date" in regex_fields and not clean.get("remark"):
-        clean["remark"] = f"Due: {regex_fields['_due_date']}"
+    if "_due_date" in regex_fields and not clean.get("due_date"):
+        clean["due_date"] = regex_fields["_due_date"]
+    return normalize_parsed_invoice(clean)
 
-    return clean
+
+_MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+def _iso_date(value) -> str | None:
+    """A date in any of the ways invoices write one, as YYYY-MM-DD."""
+    from datetime import date as _d
+    v = str(value or "").strip()
+    if not v:
+        return None
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", v)
+    if m:
+        y, mo, d = int(m[1]), int(m[2]), int(m[3])
+    elif (m := re.match(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})$", v)):
+        d, mo, y = int(m[1]), int(m[2]), int(m[3])     # Indian invoices: day first
+        y += 2000 if y < 100 else 0
+    elif (m := re.match(r"^(\d{1,2})(?:st|nd|rd|th)?[\s\-]+([A-Za-z]{3})[A-Za-z]*[\s,\-]+(\d{4})$", v)):
+        d, mo, y = int(m[1]), _MONTHS.get(m[2].lower()), int(m[3])
+    elif (m := re.match(r"^([A-Za-z]{3})[A-Za-z]*\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$", v)):
+        mo, d, y = _MONTHS.get(m[1].lower()), int(m[2]), int(m[3])
+    else:
+        return None
+    try:
+        return _d(y, mo, d).isoformat() if mo else None
+    except (TypeError, ValueError):
+        return None
+
+
+def normalize_parsed_invoice(fields: dict) -> dict:
+    """Shape what was read into what the form and the invoice table take:
+    dates as YYYY-MM-DD (a field that is not a date is dropped), the due date
+    as the next follow-up, a remark that is only a date treated as that due
+    date, and the payment status as Paid or Pending."""
+    out = dict(fields)
+    for k in ("raised_date", "cleared_date", "due_date"):
+        if k in out:
+            iso = _iso_date(out[k])
+            if iso:
+                out[k] = iso
+            else:
+                out.pop(k)
+    remark = str(out.get("remark") or "").strip()
+    bare = re.sub(r"^(?:due(?:\s+date)?|payment\s+due)\s*[:\-]?\s*", "", remark, flags=re.I)
+    if remark and _iso_date(bare):
+        out.setdefault("due_date", _iso_date(bare))
+        out.pop("remark", None)
+    if out.get("due_date"):
+        out["next_followup"] = out.pop("due_date")
+    status = str(out.get("payment_status") or "").strip().lower()
+    if status:
+        if status in ("paid", "received", "settled", "cleared"):
+            out["payment_status"] = "Paid"
+        elif status in ("pending", "unpaid", "due", "outstanding", "open"):
+            out["payment_status"] = "Pending"
+        else:
+            out.pop("payment_status")
+    return out
 
 
 def _clean_report_output(text: str) -> str:

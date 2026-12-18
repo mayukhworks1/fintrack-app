@@ -5,6 +5,7 @@ import { api } from '../../services/api'
 import { AlertTriangle, CheckCircle2, Loader2, Mail, Save, Sparkles, Trash2, Upload } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AttachmentUploadField, FieldRow, PicklistSelect, SelectInput } from './ui'
+import { matchOption } from '../invoices/InvoiceDrawer'
 import { EMPTY_FORM, STATUSES, buildWebInvoiceScalarPayload, currencySymbol, getProjectCategoryOption, getRetainerCategoryOption, isRetainerCategory, normalizeWebInvoiceScalarForm } from './utils'
 
 export function InvoiceDrawer({
@@ -40,6 +41,8 @@ export function InvoiceDrawer({
   const [parseNote,    setParseNote]    = useState('')
   const [parseApplied, setParseApplied] = useState([])
   const parseFileRef = useRef(null)
+  const scannedFile = useRef(null)
+  const [pendingFile, setPendingFile] = useState(null)
   const paidSelected = form.payment_status === 'Paid'
   const hasPaymentAttempt = form.payment_status === 'Paid' || String(form.amount_received).trim() || form.cleared_date
   const hasFormChanges = useMemo(
@@ -108,6 +111,8 @@ export function InvoiceDrawer({
     setParseNote('')
     setParseError('')
     setParseApplied([])
+    scannedFile.current = null
+    setPendingFile(null)
   }, [open, invoice?.id])
 
   const set  = k => v  => setForm(f => ({ ...f, [k]: v }))
@@ -170,9 +175,25 @@ export function InvoiceDrawer({
     setSaving(true); setError('')
     try {
       const payload = buildWebInvoiceScalarPayload(form, { isEdit, paymentOnly })
-      const saved = currentRecordId
+      let saved = currentRecordId
         ? await api.webInvoices.update(currentRecordId, payload)
         : await api.webInvoices.create(payload)
+      // The uploaded invoice is attached as the Invoice PDF: one step, not two.
+      const file = scannedFile.current
+      const savedId = saved?.id || currentRecordId
+      if (file && savedId && !(form.invoice_pdf || []).length) {
+        try {
+          const up = await api.webInvoices.upload(savedId, 'Invoice PDF', file)
+          scannedFile.current = null
+          setPendingFile(null)
+          if (up?.attachments) saved = { ...saved, fields: { ...(saved?.fields || {}), 'Invoice PDF': up.attachments } }
+        } catch (e) {
+          setInitialForm(form)
+          setError(`Invoice saved, but attaching the uploaded file failed: ${e.message || 'upload error'}. Attach it under Invoice PDF.`)
+          if (!currentRecordId && savedId) setWorkingRecordId(savedId)
+          return
+        }
+      }
       setInitialForm(form)
       onSaved(saved)
     } catch (e) {
@@ -193,6 +214,17 @@ export function InvoiceDrawer({
   async function handleParse(file) {
     if (!file) return
     setParsing(true); setParseError(''); setParseNote(''); setParseApplied([])
+    // The file is the invoice whatever the AI makes of it: it is attached.
+    scannedFile.current = file
+    setPendingFile(file)
+    if (currentRecordId && !(form.invoice_pdf || []).length) {
+      try {
+        const up = await api.webInvoices.upload(currentRecordId, 'Invoice PDF', file)
+        if (up?.attachments) setForm(f => ({ ...f, invoice_pdf: up.attachments }))
+        scannedFile.current = null
+        setPendingFile(null)
+      } catch { /* kept pending: attached on save */ }
+    }
     try {
       const { fields } = await api.webInvoices.parse(file)
       const next = { ...form }
@@ -203,19 +235,37 @@ export function InvoiceDrawer({
         raised_date: 'Raised Date', amount_raised: 'Amount Raised',
         amount_with_tax: 'Amount with Tax',
       }
+      // Dropdowns take only their own options: a read value is mapped onto
+      // one, else left for the user to pick; a field already filled in is kept.
+      const LISTS = { project: 'Project', category: 'Category', milestone: 'Milestone', raised_by: 'Raised By' }
+      const unmatched = []
       let filled = 0
       for (const [formKey, label] of Object.entries(MAP)) {
-        const val = fields[formKey] ?? fields[label]
+        let val = fields[formKey] ?? fields[label]
         if (val == null || val === '') continue
         const isEmpty = !next[formKey] || next[formKey] === ''
+        if (!isEmpty) continue
+        const list = LISTS[formKey] ? (picklists?.[LISTS[formKey]] || []) : null
+        if (list && list.length) {
+          const fit = matchOption(val, list)
+          if (!fit) { unmatched.push(`${label} “${val}”`); continue }
+          val = fit
+        }
         const normalised = formKey.endsWith('_date') ? String(val).slice(0, 10) : val
         next[formKey] = String(normalised)
         applied.push({ key: formKey, label, value: String(normalised) })
         if (isEmpty) filled++
       }
-      setForm(next)
+      setForm(f => ({ ...next, invoice_pdf: f.invoice_pdf }))
       setParseApplied(applied)
-      setParseNote(`AI filled ${filled} field${filled !== 1 ? 's' : ''} — please review`)
+      if (fields.client_name && !next.project && picklists?.Project?.length) {
+        const asProject = matchOption(fields.client_name, picklists.Project)
+        if (asProject) { next.project = asProject; applied.push({ key: 'project', label: 'Project', value: asProject }); filled++ }
+      }
+      if (fields.next_followup && 'next_followup' in next && !next.next_followup) {
+        next.next_followup = String(fields.next_followup).slice(0, 10)
+      }
+      setParseNote(`AI filled ${filled} field${filled !== 1 ? 's' : ''} — please review.${unmatched.length ? ` Not in your lists, so pick them: ${unmatched.join(', ')}.` : ''}`)
     } catch (e) {
       const msg = e.status === 400 ? e.message
                 : e.status === 413 ? 'File too large (max 10 MB)'
@@ -401,7 +451,7 @@ export function InvoiceDrawer({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <Sparkles size={13} style={{ color: 'var(--accent)' }} />
-                  <span className="text-xs font-semibold" style={{ color: 'var(--text-1)' }}>AI autofill from PDF / image</span>
+                  <span className="text-xs font-semibold" style={{ color: 'var(--text-1)' }}>Upload invoice: AI fills the form and attaches it</span>
                 </div>
                 <label className={`btn-ghost cursor-pointer ${parsing ? 'opacity-50 pointer-events-none' : ''}`} style={{ fontSize: '0.75rem', padding: '0.25rem 0.75rem' }}>
                   {parsing ? <><Loader2 size={12} className="animate-spin" />Parsing…</> : <><Upload size={12} />Upload & fill</>}
@@ -424,14 +474,37 @@ export function InvoiceDrawer({
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <AttachmentUploadField
-              label="Invoice PDF"
-              fieldKey="invoice_pdf"
-              value={form.invoice_pdf}
-              onChange={v => setForm(f => ({ ...f, invoice_pdf: v }))}
-              recordId={currentRecordId}
-              ensureRecord={persistDraftRecord}
-            />
+            {!currentRecordId && !(form.invoice_pdf || []).length && !paymentOnly ? (
+              <div>
+                <p className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-2)' }}>Invoice PDF</p>
+                {pendingFile ? (
+                  <div className="flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs"
+                    style={{ background: 'var(--accent-dim)', border: '1px solid var(--accent-soft)', color: 'var(--text-1)' }}>
+                    <CheckCircle2 size={13} style={{ color: 'var(--fin-positive)' }} className="flex-shrink-0" />
+                    <span className="truncate flex-1" title={pendingFile.name}>{pendingFile.name}</span>
+                    <span style={{ color: 'var(--text-3)' }} className="flex-shrink-0">attached on save</span>
+                    <button type="button" aria-label="Don’t attach this file" className="btn-ghost px-1.5 py-0.5"
+                      onClick={() => { scannedFile.current = null; setPendingFile(null) }}>✕</button>
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => parseFileRef.current?.click()} disabled={parsing}
+                    className="w-full rounded-xl border-2 border-dashed px-3 py-3 text-xs text-center"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-3)' }}>
+                    <Upload size={14} className="mx-auto mb-1" />
+                    Upload the invoice · AI fills the form · PDF, images
+                  </button>
+                )}
+              </div>
+            ) : (
+              <AttachmentUploadField
+                label="Invoice PDF"
+                fieldKey="invoice_pdf"
+                value={form.invoice_pdf}
+                onChange={v => setForm(f => ({ ...f, invoice_pdf: v }))}
+                recordId={currentRecordId}
+                ensureRecord={persistDraftRecord}
+              />
+            )}
             <AttachmentUploadField
               label="Payment Reference"
               fieldKey="reference"

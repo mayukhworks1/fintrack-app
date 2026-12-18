@@ -17,13 +17,20 @@ export function matchOption(value, options) {
   if (!v || !options?.length) return null
   const exact = options.find(o => squash(o) === v)
   if (exact) return exact
-  const inside = options.filter(o => { const q = squash(o); return q && (v.includes(q) || q.includes(v)) })
+  // Whole words only: "Web" is not inside "Website".
+  const has = (a, b) => ` ${a} `.includes(` ${b} `)
+  const inside = options.filter(o => { const q = squash(o); return q && (has(v, q) || has(q, v)) })
   if (inside.length) return inside.sort((a, b) => squash(b).length - squash(a).length)[0]
+  // Most of the option's words must be there: "Birla Smartpath" is not
+  // "Birla Open Minds" for sharing one word.
   const words = new Set(v.split(' ').filter(w => w.length > 2))
   let best = null, score = 0
   for (const o of options) {
-    const n = squash(o).split(' ').filter(w => words.has(w)).length
-    if (n > score) { best = o; score = n }
+    const ow = squash(o).split(' ').filter(w => w.length > 2)
+    if (!ow.length) continue
+    const n = ow.filter(w => words.has(w)).length
+    const share = n / ow.length
+    if (n >= 1 && share >= 0.6 && share > score) { best = o; score = share }
   }
   return best
 }
@@ -46,6 +53,7 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
   const [parseApplied, setParseApplied] = useState([])
   const parseFileRef = useRef(null)
   const scannedFile = useRef(null)   // the document the AI read; attached as the Invoice PDF on create
+  const [pendingFile, setPendingFile] = useState(null)
   const currentRecordId = invoice?.id || workingRecordId
   const paidSelected = form.payment_status === 'Paid'
   const projectOptions    = options.projects    || []
@@ -116,6 +124,7 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
     setParseError('')
     setParseApplied([])
     scannedFile.current = null
+    setPendingFile(null)
   }, [open, invoice?.id])
 
   const set  = k => v   => setForm(f => ({ ...f, [k]: v }))
@@ -180,6 +189,7 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
         try {
           const up = await api.invoices.upload(savedId, 'Invoice PDF', file)
           scannedFile.current = null
+          setPendingFile(null)
           if (up?.attachments) saved = { ...saved, fields: { ...(saved?.fields || {}), 'Invoice PDF': up.attachments } }
         } catch (e) {
           setInitialForm(form)
@@ -208,16 +218,29 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
   async function handleParseFile(file) {
     if (!file) return
     setParsing(true); setParseError(''); setParseNote(''); setParseApplied([])
+    // The file is the invoice whatever the AI makes of it: it is attached.
+    scannedFile.current = file
+    setPendingFile(file)
+    if (currentRecordId && !(form.invoice_pdf || []).length) {
+      // An existing invoice: the file is attached straight away.
+      try {
+        const up = await api.invoices.upload(currentRecordId, 'Invoice PDF', file)
+        if (up?.attachments) setForm(f => ({ ...f, invoice_pdf: up.attachments }))
+        scannedFile.current = null
+        setPendingFile(null)
+      } catch { /* kept pending: attached on save */ }
+    }
     try {
       const { fields } = await api.invoices.parse(file)
       if (!fields || Object.keys(fields).length === 0) {
-        setParseError('AI could not extract any fields from this document. Please fill manually.')
+        setParseError('AI could not read the fields from this document, so please fill them in. The file is still attached.')
         return
       }
       // Map returned fields onto the form — only overwrite blank fields (preserve user edits)
       const FIELD_MAP = {
         invoice_number:  'invoice_number',
         project:         'project',
+        client_name:     'client_name',
         description:     'description',
         raised_date:     'raised_date',
         cleared_date:    'cleared_date',
@@ -230,15 +253,28 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
         remark:          'remark',
         next_followup:   'next_followup',
       }
-      scannedFile.current = file
-      // A select field takes only its own options: the read value is mapped
-      // onto one, or left for the user to pick.
-      let milestoneNote = ''
-      if (fields.milestone && milestoneOptions.length) {
-        const fit = matchOption(fields.milestone, milestoneOptions)
-        if (!fit) milestoneNote = ` Milestone “${fields.milestone}” is not one of your options, so pick one.`
-        fields.milestone = fit || ''
+      // Dropdowns take only their own options: each read value is mapped onto
+      // one, or left for the user to pick (and named in the note).
+      const unmatched = []
+      const pick = (key, list, label) => {
+        if (!fields[key]) return
+        if (!list.length) return
+        const fit = matchOption(fields[key], list)
+        if (!fit) unmatched.push(`${label} “${fields[key]}”`)
+        fields[key] = fit || ''
       }
+      // The billed company is the client; a project name read from the text,
+      // else nothing (the client's legal name is not a project).
+      if (fields.client_name && !fields.project && projectOptions.length) {
+        const asProject = matchOption(fields.client_name, projectOptions)
+        if (asProject && squash(asProject) === squash(fields.client_name)) fields.project = asProject
+      }
+      pick('client_name', clientNameOptions, 'Client')
+      pick('project', projectOptions, 'Project')
+      pick('milestone', milestoneOptions, 'Milestone')
+      pick('raised_by', raisedByOptions, 'Raised by')
+      if (fields.payment_status && !STATUSES.includes(fields.payment_status)) delete fields.payment_status
+      const milestoneNote = unmatched.length ? ` Not in your lists, so pick them: ${unmatched.join(', ')}.` : ''
       // A bare date in the remark is the due date: it belongs in Next follow-up.
       if (typeof fields.remark === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fields.remark.trim())) {
         if (!form.next_followup) fields.next_followup = fields.remark.trim()
@@ -265,9 +301,9 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
           if (isEmpty) filled++
         }
       }
-      setForm(next)
+      setForm(f => ({ ...next, invoice_pdf: f.invoice_pdf }))
       setParseApplied(applied)
-      const attachNote = (form.invoice_pdf || []).length ? '' : ' The file will be attached as the Invoice PDF when you save.'
+      const attachNote = (form.invoice_pdf || []).length || currentRecordId ? '' : ' The file is attached as the Invoice PDF when you save.'
       setParseNote(`AI filled ${filled} field${filled !== 1 ? 's' : ''} — please review and correct.${attachNote}${milestoneNote}`)
     } catch (e) {
       const status = e.status
@@ -342,7 +378,7 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
                 className="w-full flex items-center justify-center gap-2 p-3.5 rounded-xl border-2 border-dashed transition-all hover:opacity-90 active:scale-[0.98]"
                 style={{ borderColor: 'var(--accent-soft)', background: 'var(--accent-dim)', color: 'var(--accent)' }}>
                 <Sparkles size={14} />
-                <span className="text-xs font-semibold">Scan Invoice with AI</span>
+                <span className="text-xs font-semibold">Upload invoice: AI fills the form and attaches it</span>
                 <Upload size={12} className="opacity-60" />
                 <span className="text-[11px] opacity-60">PDF · PNG · JPG</span>
               </button>
@@ -508,14 +544,40 @@ export function InvoiceDrawer({ open, invoice, prefill, paymentOnly = false, onC
             </>
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <AttachmentUploadField
-              label="Invoice PDF"
-              fieldKey="invoice_pdf"
-              value={form.invoice_pdf}
-              onChange={v => setForm(f => ({ ...f, invoice_pdf: v }))}
-              recordId={currentRecordId}
-              ensureRecord={persistDraftRecord}
-            />
+            {!currentRecordId && !(form.invoice_pdf || []).length ? (
+              // A new invoice: the invoice file is one step. Choosing it here
+              // is the same as the upload above: AI fills the form and the
+              // file is attached when the invoice is created.
+              <div>
+                <p className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-2)' }}>Invoice PDF</p>
+                {pendingFile ? (
+                  <div className="flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs"
+                    style={{ background: 'var(--accent-dim)', border: '1px solid var(--accent-soft)', color: 'var(--text-1)' }}>
+                    <CheckCircle2 size={13} style={{ color: 'var(--fin-positive)' }} className="flex-shrink-0" />
+                    <span className="truncate flex-1" title={pendingFile.name}>{pendingFile.name}</span>
+                    <span style={{ color: 'var(--text-3)' }} className="flex-shrink-0">attached on save</span>
+                    <button type="button" aria-label="Don’t attach this file" className="btn-ghost px-1.5 py-0.5"
+                      onClick={() => { scannedFile.current = null; setPendingFile(null) }}>✕</button>
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => parseFileRef.current?.click()} disabled={parsing}
+                    className="w-full rounded-xl border-2 border-dashed px-3 py-3 text-xs text-center"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-3)' }}>
+                    <Upload size={14} className="mx-auto mb-1" />
+                    Upload the invoice · AI fills the form · PDF, images
+                  </button>
+                )}
+              </div>
+            ) : (
+              <AttachmentUploadField
+                label="Invoice PDF"
+                fieldKey="invoice_pdf"
+                value={form.invoice_pdf}
+                onChange={v => setForm(f => ({ ...f, invoice_pdf: v }))}
+                recordId={currentRecordId}
+                ensureRecord={persistDraftRecord}
+              />
+            )}
             <AttachmentUploadField
               label="Payment Reference"
               fieldKey="reference"

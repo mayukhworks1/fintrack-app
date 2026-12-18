@@ -3,6 +3,7 @@ Invoice Teable service — table tblyWvNkprE1HnaVZIH
 Handles CRUD + summary for Invoice Tracking.
 """
 import json
+import re
 import logging
 from typing import Any, Optional
 from datetime import datetime, timezone
@@ -52,6 +53,31 @@ INVOICE_FIELD_IDS = {
 
 # Single-select fields whose options we expose as picklists
 INVOICE_PICKLIST_FIELDS = {"Project", "Client Name", "Category", "Milestone", "Raised By", "Payment Status"}
+
+
+def check_picklist_values(fields: dict, picklists: dict, names) -> None:
+    """Dropdown values in `fields` spelled as the table spells them; a value
+    that is not an option raises PicklistError."""
+    squash = lambda v: re.sub(r"\s+", " ", str(v or "")).strip().lower()  # noqa: E731
+    for name in names:
+        value = fields.get(name)
+        options = picklists.get(name) or []
+        if not isinstance(value, str) or not value.strip() or not options:
+            continue
+        hit = next((o for o in options if squash(o) == squash(value)), None)
+        if hit is None:
+            raise PicklistError(name, value, options)
+        fields[name] = hit
+
+
+class PicklistError(ValueError):
+    """A dropdown value the invoice table does not offer."""
+
+    def __init__(self, field: str, value: str, options: list[str]):
+        self.field, self.value, self.options = field, value, options
+        shown = ", ".join(options[:8]) + ("…" if len(options) > 8 else "")
+        super().__init__(f"{field} “{value[:80]}” is not one of the {field} options ({shown}). "
+                         f"Pick one from the list, or add it as an option first.")
 
 # Columns list_invoices sorts by: every invoice field except the attachments.
 # Any other order_by falls back to Raised Date.
@@ -175,6 +201,18 @@ class InvoiceService:
         except Exception as e:
             logger.error(f"resolve_picklist_option: failed to resolve '{value}' in '{field_name}': {e}", exc_info=True)
             return value
+
+    async def check_picklists(self, fields: dict) -> None:
+        """Every dropdown value in `fields` as the table spells it. Case and
+        spacing are forgiven; a value that is not an option at all raises
+        PicklistError naming the field, the value and the options, instead of
+        the table's own "Invalid input". Without the options (the schema
+        could not be read) the values go as they are."""
+        try:
+            picklists = await self.get_picklists()
+        except Exception:
+            return
+        check_picklist_values(fields, picklists, INVOICE_PICKLIST_FIELDS)
 
     async def resolve_raised_by(self, email: str | None) -> str | None:
         """Backward-compat wrapper for resolve_picklist_option("Raised By", email)."""

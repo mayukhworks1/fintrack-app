@@ -96,8 +96,10 @@ function WebInvoicesHarness() {
 
 const pdf = () => new File(['%PDF-1.4'], 'invoice.pdf', { type: 'application/pdf' })
 
-async function uploadInvoicePdf() {
-  const zone = await screen.findByLabelText('Upload Invoice PDF')
+// A new invoice's Invoice PDF goes through the AI upload (one step, attached
+// on save); the Payment Reference still drafts the record to upload into.
+async function uploadReference() {
+  const zone = await screen.findByLabelText('Upload Payment Reference')
   const input = zone.querySelector('input[type="file"]')
   await act(async () => { fireEvent.change(input, { target: { files: [pdf()] } }) })
 }
@@ -123,8 +125,8 @@ describe('Invoices drawer', () => {
   it('creates a second invoice after a first one was drafted for an upload', async () => {
     render(<InvoicesHarness />)
     fireEvent.click(screen.getByText('open new'))
-    await uploadInvoicePdf()
-    await waitFor(() => expect(api.invoices.upload).toHaveBeenCalledWith('recA', 'Invoice PDF', expect.any(File)))
+    await uploadReference()
+    await waitFor(() => expect(api.invoices.upload).toHaveBeenCalledWith('recA', 'Reference', expect.any(File)))
     expect(api.invoices.create).toHaveBeenCalledTimes(1)
 
     // First session: the drafted record is finished with an update — correct.
@@ -168,8 +170,8 @@ describe('Web invoices drawer', () => {
   it('creates a new invoice from the retainer flow after an earlier draft', async () => {
     render(<WebInvoicesHarness />)
     fireEvent.click(screen.getByText('open new'))
-    await uploadInvoicePdf()
-    await waitFor(() => expect(api.webInvoices.upload).toHaveBeenCalledWith('recA', 'Invoice PDF', expect.any(File)))
+    await uploadReference()
+    await waitFor(() => expect(api.webInvoices.upload).toHaveBeenCalledWith('recA', 'Reference', expect.any(File)))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Save changes/ })) })
     expect(api.webInvoices.update).toHaveBeenCalledTimes(1)
     await closeAndSettle()
@@ -202,20 +204,26 @@ describe('scanning an invoice with AI', () => {
   it('maps the milestone to an option, moves a due date to follow-up and attaches the scanned file on create', async () => {
     api.invoices.parse.mockResolvedValue({ fields: {
       invoice_number: 'WM/26-27/531', milestone: 'Advance 50%', remark: '2027-01-01', amount_raised: 187500,
+      client_name: 'BIRLA OPEN MINDS EDUCATION LIMITED', project: 'pms', payment_status: 'Pending', raised_by: 'Mayukh J',
     } })
     api.invoices.create.mockResolvedValue({ id: 'recNew', fields: {} })
     api.invoices.upload.mockResolvedValue({ attachments: [{ name: 'inv.pdf' }] })
     const onSaved = vi.fn()
     const { container } = render(
-      <InvoiceDrawer open invoice={null} prefill={null} options={{ milestones: ['Advance', 'Final'] }}
+      <InvoiceDrawer open invoice={null} prefill={null}
+        options={{ milestones: ['Advance', 'Final'], clientNames: ['Birla Open Minds', 'Jacarti'], projects: ['PMS', 'Website'], raisedBy: ['a@x.in'] }}
         onClose={() => {}} onSaved={onSaved} onDeleted={() => {}} />)
     const file = new File(['%PDF-1.4'], 'inv.pdf', { type: 'application/pdf' })
     fireEvent.change(document.querySelector('input[accept=".pdf,.png,.jpg,.jpeg,.webp"]'), { target: { files: [file] } })
     expect(await screen.findByText(/attached as the Invoice PDF when you save/)).toBeInTheDocument()
+    expect(screen.getByText('attached on save')).toBeInTheDocument()   // shown in the Invoice PDF box too
     fireEvent.click(screen.getByRole('button', { name: /Create invoice/ }))
     await waitFor(() => expect(api.invoices.upload).toHaveBeenCalledWith('recNew', 'Invoice PDF', file))
     const payload = api.invoices.create.mock.calls[0][0]
     expect(payload.milestone).toBe('Advance')
+    expect(payload.client_name).toBe('Birla Open Minds')
+    expect(payload.project).toBe('PMS')
+    expect(payload.raised_by || '').not.toBe('Mayukh J')
     expect(String(payload.next_followup)).toMatch(/^2027-01-01/)
     expect(payload.remark || '').not.toContain('2027-01-01')
     expect(onSaved).toHaveBeenCalled()

@@ -371,6 +371,18 @@ async def get_web_invoice(
         raise HTTPException(status_code=404 if "404" in str(e) else 500, detail=str(e))
 
 
+async def _check_web_picklists(svc, fields: dict) -> None:
+    from ..services.invoice import PicklistError, check_picklist_values
+    try:
+        picklists = await svc.get_picklists()
+    except Exception:
+        return
+    try:
+        check_picklist_values(fields, picklists, svc.PICKLIST_FIELDS)
+    except PicklistError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 async def _require_web_permission(request: Request, permission_key: str) -> None:
     """Enforce the granular permission matrix for email-auth sessions (no-op for legacy password tokens)."""
     if not getattr(request.state, "is_email_auth", False):
@@ -406,6 +418,7 @@ async def create_web_invoice(body: WebInvoiceFields, request: Request, role: str
         scoped_email = owner_scope_email(request)
         if scoped_email:
             fields["Raised By"] = await svc.resolve_raised_by(scoped_email)
+        await _check_web_picklists(svc, fields)
         _validate_paid_invoice(fields)
         result = await svc.create_invoice(fields)
         new_id = result.get("id") if isinstance(result, dict) else None
@@ -451,6 +464,7 @@ async def update_web_invoice(
         scoped_email = owner_scope_email(request)
         if scoped_email:
             fields["Raised By"] = await svc.resolve_raised_by(scoped_email)
+        await _check_web_picklists(svc, fields)
         _validate_paid_invoice(fields)
         try:
             await record_user_attribution(request, role, record_id)

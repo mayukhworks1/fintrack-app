@@ -234,7 +234,8 @@ class TestInvoiceParse:
         assert out["raised_date"] == "2026-04-30"
         assert out["amount_raised"] == 160000.0
         assert out["amount_with_tax"] == 188800.0
-        assert out["project"] == "Acme Industries Pvt Ltd"
+        assert out["client_name"] == "Acme Industries Pvt Ltd"
+        assert "project" not in out
         assert out["description"] == "Website Development – Phase two build and QA"
 
 
@@ -763,3 +764,49 @@ class TestSyncLogRetention:
             except (asyncio.CancelledError, Exception): pass
         asyncio.run(drive())
         assert pruned
+
+
+class TestParsedInvoiceShape:
+    def test_project_is_read_from_the_text_and_client_from_bill_to(self):
+        from app.services.openrouter import _regex_extract_invoice
+        out = _regex_extract_invoice("Bill To\nBIRLA OPEN MINDS EDUCATION LIMITED\nGSTIN 27X\n"
+                                     "Website Development – CR V.3 Advance 50% - Rs:1,87,500 Project : PMS\n")
+        assert out["client_name"] == "BIRLA OPEN MINDS EDUCATION LIMITED" and out["project"] == "PMS"
+
+    def test_dates_due_date_and_status_are_normalised(self):
+        from app.services.openrouter import normalize_parsed_invoice as N
+        out = N({"raised_date": "17/12/2026", "cleared_date": "not paid", "remark": "2027-01-01",
+                 "payment_status": "unpaid"})
+        assert out["raised_date"] == "2026-12-17" and "cleared_date" not in out
+        assert out["next_followup"] == "2027-01-01" and "remark" not in out
+        assert out["payment_status"] == "Pending"
+        out = N({"due_date": "1 Jan 2027", "remark": "Net 15 days", "payment_status": "maybe"})
+        assert out["next_followup"] == "2027-01-01" and out["remark"] == "Net 15 days" and "payment_status" not in out
+        assert N({"remark": "Due: 15/05/2026"})["next_followup"] == "2026-05-15"
+        assert N({"raised_date": "Dec 17, 2026"})["raised_date"] == "2026-12-17"
+
+
+class TestInvoicePicklists:
+    def _svc(self, monkeypatch, picklists):
+        from app.services.invoice import InvoiceService
+        svc = InvoiceService.__new__(InvoiceService)
+        async def get():
+            return picklists
+        monkeypatch.setattr(svc, "get_picklists", get)
+        return svc
+
+    def test_case_and_spacing_are_forgiven(self, monkeypatch):
+        import asyncio
+        svc = self._svc(monkeypatch, {"Milestone": ["Advance", "Final"], "Project": ["PMS"]})
+        f = {"Milestone": " advance ", "Project": "pms", "Remark": "x"}
+        asyncio.run(svc.check_picklists(f))
+        assert f["Milestone"] == "Advance" and f["Project"] == "PMS"
+
+    def test_a_value_outside_the_list_is_refused_in_words(self, monkeypatch):
+        import asyncio
+        import pytest
+        from app.services.invoice import PicklistError
+        svc = self._svc(monkeypatch, {"Milestone": ["Advance", "Final"]})
+        with pytest.raises(PicklistError) as e:
+            asyncio.run(svc.check_picklists({"Milestone": "Advance 50%"}))
+        assert "Milestone “Advance 50%” is not one of the Milestone options (Advance, Final)" in str(e.value)

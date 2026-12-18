@@ -19,6 +19,7 @@ export const EMPTY_FORM = {
 export const INVOICE_PARSE_FIELD_LABELS = {
   invoice_number: 'Invoice Number',
   project: 'Project',
+  client_name: 'Client Name',
   category: 'Category',
   description: 'Description',
   milestone: 'Milestone',

@@ -15,3 +15,13 @@ describe('matching a read value to the allowed options', () => {
     expect(matchOption('', opts)).toBe(null)
   })
 })
+
+describe('matching never guesses a different client', () => {
+  const clients = ['Birla Open Minds', 'Birla Smartpath', 'Jacarti', 'Web']
+  it('keeps clients apart', () => {
+    expect(matchOption('BIRLA SMARTPATH PRIVATE LIMITED', clients)).toBe('Birla Smartpath')
+    expect(matchOption('Birla Open Minds Education Limited', clients)).toBe('Birla Open Minds')
+    expect(matchOption('Birla Estates', clients)).toBe(null)
+    expect(matchOption('Website build', clients)).toBe(null)
+  })
+})
