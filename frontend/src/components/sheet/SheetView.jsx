@@ -5,7 +5,7 @@
 // cells wrap; values are computed only for rows that are shown, searched or
 // sorted.
 import { useState, useMemo, useRef, useEffect, useLayoutEffect } from 'react'
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Download, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Download, Filter, Search, X } from 'lucide-react'
 import { csvToGrid, createEvaluator, colName, dateSerial, isErrorValue, ERROR_HELP } from '../../utils/sheet'
 import { toCsv } from '../../utils/csv'
 import { downloadBlob } from '../../utils/download'
@@ -58,6 +58,19 @@ const CSS = `
 .ft-sv-public{--sv-err:#b42318}
 html[data-pv-theme="dark"] .ft-sv-public{--sv-err:#f29b94}
 .ft-sv-bar{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin-bottom:10px}
+.ft-sv-fwrap{position:relative}
+.ft-sv-fpop{position:absolute;top:calc(100% + 6px);left:0;z-index:30;width:min(320px,calc(100vw - 32px));max-height:min(420px,70vh);display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--sv-line);border-radius:12px;background:var(--sv-input);color:var(--sv-ink);box-shadow:0 12px 32px rgba(15,23,42,.18)}
+.ft-sv-fpop select,.ft-sv-fpop input[type=search]{width:100%;height:34px;padding:0 8px;border:1px solid var(--sv-line);border-radius:8px;background:transparent;color:var(--sv-ink);font:inherit;font-size:13px;box-sizing:border-box}
+.ft-sv-flist{overflow:auto;display:flex;flex-direction:column;gap:2px;min-height:0}
+.ft-sv-flist label{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:6px;font-size:13px;cursor:pointer}
+.ft-sv-flist label:hover{background:color-mix(in srgb,var(--sv-accent) 8%,transparent)}
+.ft-sv-flist label span:first-of-type{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ft-sv-flist small{color:var(--sv-mute);font-variant-numeric:tabular-nums}
+.ft-sv-chips{display:flex;flex-wrap:wrap;gap:6px;margin:-2px 0 8px}
+.ft-sv-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:3px 4px 3px 9px;border:1px solid color-mix(in srgb,var(--sv-accent) 35%,transparent);border-radius:999px;background:color-mix(in srgb,var(--sv-accent) 10%,transparent);color:var(--sv-ink);font-size:12px}
+.ft-sv-chip b{font-weight:600}
+.ft-sv-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ft-sv-chip button{display:grid;place-items:center;width:20px;height:20px;border:0;border-radius:999px;background:none;color:inherit;cursor:pointer}
 .ft-sv-search{display:flex;align-items:center;gap:6px;flex:0 1 280px;min-width:180px;height:34px;padding:0 4px 0 10px;border:1px solid var(--sv-line);border-radius:8px;background:var(--sv-input);color:var(--sv-mute);box-sizing:border-box}
 .ft-sv-search:focus-within{border-color:var(--sv-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--sv-accent) 18%,transparent)}
 .ft-sv-search input{flex:1;min-width:0;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--sv-ink);font:inherit;font-size:13.5px}
@@ -289,6 +302,8 @@ export default function SheetView({ text, meta, compact = false, protect = false
   const layout = useMemo(() => layoutOf(sheet, size, narrow), [sheet, size, narrow, fontEpoch])
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState(null)
+  const [filters, setFilters] = useState({})        // column -> the values kept
+  const [filterOpen, setFilterOpen] = useState(false)
   const [page, setPage] = useState(0)
   const [tops, setTops] = useState([0])
   const [vp, setVp] = useState({ top: 0, h: 0 })
@@ -306,11 +321,22 @@ export default function SheetView({ text, meta, compact = false, protect = false
   // differ; those sheets show a page at a time instead of a scrolling window.
   const paged = touchOrNarrow || sheet.wraps.some(Boolean)
 
+  const active = Object.entries(filters).filter(([c, vals]) => Number(c) < sheet.cols && vals?.length)
+  const filtered = active.length > 0
   const matched = useMemo(() => {
+    const sets = active.map(([c, vals]) => [Number(c), new Set(vals)])
     const out = []
-    for (let r = sheet.dataStart; r < sheet.rows; r++) if (!q || sheet.rowText(r).includes(q)) out.push(r)
+    for (let r = sheet.dataStart; r < sheet.rows; r++) {
+      if (q && !sheet.rowText(r).includes(q)) continue
+      if (sets.length) {
+        const cells = sheet.row(r).s
+        if (!sets.every(([c, set]) => set.has(String(cells[c] ?? '').trim()))) continue
+      }
+      out.push(r)
+    }
     return out
-  }, [sheet, q])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sheet, q, JSON.stringify(active)])
 
   const order = useMemo(() => {
     if (!sort || sort.col >= sheet.cols) return matched
@@ -327,14 +353,14 @@ export default function SheetView({ text, meta, compact = false, protect = false
     })
   }, [matched, sort, sheet])
 
-  const pinnedData = !q && !sort ? frozenData : 0
+  const pinnedData = !q && !sort && !filtered ? frozenData : 0
   const bodyOrder = pinnedData ? order.slice(pinnedData) : order
 
   useEffect(() => {
     if (boxRef.current) boxRef.current.scrollTop = 0
     setPage(0)
     setVp(v => (v.top ? { ...v, top: 0 } : v))
-  }, [q, sort])
+  }, [q, sort, filters])
 
   // Column widths are measured with the page font; measure again when a font finishes loading.
   useEffect(() => {
@@ -538,8 +564,16 @@ export default function SheetView({ text, meta, compact = false, protect = false
             </button>
           )}
         </label>
+        <div className="ft-sv-fwrap">
+          <button type="button" className="ft-sv-btn" aria-expanded={filterOpen} onClick={() => setFilterOpen(o => !o)}>
+            <Filter size={14} aria-hidden="true" />Filter{filtered ? ` · ${active.length}` : ''}
+          </button>
+          {filterOpen && (
+            <FilterPopover sheet={sheet} filters={filters} onChange={setFilters} onClose={() => setFilterOpen(false)} />
+          )}
+        </div>
         <span className="ft-sv-count" role="status" aria-live="polite">
-          {q ? `${matched.length.toLocaleString('en-IN')} of ${rowsLabel(total)}` : rowsLabel(total)}
+          {q || filtered ? `${matched.length.toLocaleString('en-IN')} of ${rowsLabel(total)}` : rowsLabel(total)}
         </span>
         {sort && <button type="button" className="ft-sv-btn" onClick={() => setSort(null)}>Clear sort</button>}
         {!protect && (
@@ -549,6 +583,18 @@ export default function SheetView({ text, meta, compact = false, protect = false
           </button>
         )}
       </div>
+      {filtered && (
+        <div className="ft-sv-chips">
+          {active.map(([c, vals]) => (
+            <span key={c} className="ft-sv-chip">
+              <span><b>{columnLabel(sheet, Number(c))}:</b> {vals.map(v => v || '(blank)').join(', ')}</span>
+              <button type="button" aria-label={`Remove the ${columnLabel(sheet, Number(c))} filter`}
+                onClick={() => setFilters(f => { const n = { ...f }; delete n[c]; return n })}><X size={12} aria-hidden="true" /></button>
+            </span>
+          ))}
+          <button type="button" className="ft-sv-btn" onClick={() => setFilters({})}>Clear filters</button>
+        </div>
+      )}
       <div ref={boxRef} className="ft-sv-box" style={{ maxHeight: compact ? 'min(65vh, 560px)' : '75vh' }} onScroll={onScroll}>
         <table aria-label={title || 'Spreadsheet'} aria-rowcount={headCount + bodyOrder.length} style={{ width: tableWidth }}>
           <colgroup>{widths.map((w, c) => <col key={c} style={{ width: w }} />)}</colgroup>
@@ -557,7 +603,7 @@ export default function SheetView({ text, meta, compact = false, protect = false
             {bodyRows}
             {!order.length && (
               <tr className="ft-sv-none">
-                <td colSpan={cols}><span>{q ? `No rows match “${query.trim()}”.` : 'No rows yet.'}</span></td>
+                <td colSpan={cols}><span>{q ? `No rows match “${query.trim()}”.` : filtered ? 'No rows match these filters.' : 'No rows yet.'}</span></td>
               </tr>
             )}
           </tbody>
@@ -574,6 +620,84 @@ export default function SheetView({ text, meta, compact = false, protect = false
           </button>
         </nav>
       )}
+    </div>
+  )
+}
+
+
+function columnLabel(sheet, c) {
+  const h = sheet.header ? String(sheet.row(0).s[c] || '').trim() : ''
+  return h || `Column ${colName(c)}`
+}
+
+// Pick a column, then the values to keep (each with how many rows have it).
+function FilterPopover({ sheet, filters, onChange, onClose }) {
+  const ref = useRef(null)
+  const firstUsable = useMemo(() => {
+    for (let c = 0; c < sheet.cols; c++) if (columnLabel(sheet, c)) return c
+    return 0
+  }, [sheet])
+  const [col, setCol] = useState(() => {
+    const keys = Object.keys(filters)
+    return keys.length ? Number(keys[0]) : firstUsable
+  })
+  const [find, setFind] = useState('')
+  const values = useMemo(() => {
+    const counts = new Map()
+    for (let r = sheet.dataStart; r < sheet.rows; r++) {
+      const v = String(sheet.row(r).s[col] ?? '').trim()
+      counts.set(v, (counts.get(v) || 0) + 1)
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || COLLATOR.compare(a[0], b[0])).slice(0, 500)
+  }, [sheet, col])
+  const kept = new Set(filters[col] || [])
+  const f = find.trim().toLowerCase()
+  const list = f ? values.filter(([v]) => v.toLowerCase().includes(f)) : values
+
+  useEffect(() => {
+    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target) && !e.target.closest?.('.ft-sv-fwrap')) onClose() }
+    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey) }
+  }, [onClose])
+
+  const toggle = (v) => {
+    const next = new Set(kept)
+    next.has(v) ? next.delete(v) : next.add(v)
+    onChange(prev => {
+      const n = { ...prev }
+      if (next.size) n[col] = [...next]
+      else delete n[col]
+      return n
+    })
+  }
+
+  return (
+    <div ref={ref} className="ft-sv-fpop" role="dialog" aria-label="Filter rows">
+      <select aria-label="Column to filter" value={col} onChange={e => { setCol(Number(e.target.value)); setFind('') }}>
+        {Array.from({ length: sheet.cols }, (_, c) => (
+          <option key={c} value={c}>{columnLabel(sheet, c)}{filters[c]?.length ? ` (${filters[c].length})` : ''}</option>
+        ))}
+      </select>
+      {values.length > 8 && (
+        <input type="search" placeholder="Find a value" aria-label="Find a value" value={find} onChange={e => setFind(e.target.value)} />
+      )}
+      <div className="ft-sv-flist" role="group" aria-label={`Values of ${columnLabel(sheet, col)}`}>
+        {list.map(([v, n]) => (
+          <label key={v || '(blank)'}>
+            <input type="checkbox" checked={kept.has(v)} onChange={() => toggle(v)} />
+            <span title={v}>{v || '(blank)'}</span>
+            <small>{n}</small>
+          </label>
+        ))}
+        {!list.length && <small style={{ padding: 6 }}>No values match.</small>}
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+        <button type="button" className="ft-sv-btn" disabled={!kept.size}
+          onClick={() => onChange(prev => { const n = { ...prev }; delete n[col]; return n })}>Clear column</button>
+        <button type="button" className="ft-sv-btn" onClick={onClose}>Done</button>
+      </div>
     </div>
   )
 }
