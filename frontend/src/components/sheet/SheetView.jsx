@@ -56,7 +56,6 @@ const THEMES = {
 const CSS = `
 .ft-sv{--sv-zebra:color-mix(in srgb,var(--sv-head) 55%,var(--sv-bg));--sv-hover:color-mix(in srgb,var(--sv-accent) 7%,var(--sv-bg));color:var(--sv-ink);font-size:14px;min-width:0}
 .ft-sv-public{--sv-err:#b42318}
-@media (prefers-color-scheme:dark){html:not([data-pv-theme="light"]) .ft-sv-public{--sv-err:#f29b94}}
 html[data-pv-theme="dark"] .ft-sv-public{--sv-err:#f29b94}
 .ft-sv-bar{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin-bottom:10px}
 .ft-sv-search{display:flex;align-items:center;gap:6px;flex:0 1 280px;min-width:180px;height:34px;padding:0 4px 0 10px;border:1px solid var(--sv-line);border-radius:8px;background:var(--sv-input);color:var(--sv-mute);box-sizing:border-box}

@@ -397,13 +397,13 @@ function FloatingShare() {
 // ---------------------------------------------------------------------------
 // Shell
 // ---------------------------------------------------------------------------
-// A visitor's light/dark choice for published pages. Until they pick one,
-// the page follows their device; the choice is remembered on this browser.
+// A visitor's light/dark choice for published pages. Pages open light until
+// they pick dark; the choice is remembered on this browser.
 function ThemeSwitch() {
   const sysDark = () => !!window.matchMedia?.('(prefers-color-scheme: dark)').matches
   const [mode, setMode] = useState(() => {
     try { const v = localStorage.getItem('pv-theme'); if (v === 'light' || v === 'dark') return v } catch { /* storage off */ }
-    return null
+    return 'light'   // shared pages open light; a visitor can switch
   })
   const [dark, setDark] = useState(() => (mode ? mode === 'dark' : sysDark()))
   useEffect(() => {

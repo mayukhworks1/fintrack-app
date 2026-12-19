@@ -1,56 +1,176 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { DB_CSS } from './dbStyles'
 import TableView from './TableView'
 import BoardView from './BoardView'
 import GalleryView from './GalleryView'
 import CalendarView from './CalendarView'
-import { viewRows } from './dbModel'
+import { PropDisplay } from './PropertyValue'
+import { FilterMenu, SortMenu, PropertiesMenu, newRule } from './ViewMenus'
+import { cleanFilter, valueText, viewRows, visibleProps } from './dbModel'
 import { API_BASE_URL } from '../../services/api'
+import { downloadBlob } from '../../utils/download'
 
 const noop = () => {}
 // Rows drawn at a time in a table, board or gallery (a calendar shows a month).
 const STEP = 100
 
+const PUBLIC_CSS = `
+.fdb-public .fdb-compact .fdb-cell{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.fdb-public .fdb-peek-back{position:fixed;inset:0;background:rgba(10,12,20,.45);z-index:60;display:flex;justify-content:flex-end}
+.fdb-public .fdb-peek{width:min(560px,100%);height:100%;overflow:auto;background:var(--db-bg,var(--pv-card,#fff));color:var(--db-text);
+  border-left:1px solid var(--db-line);padding:20px 22px calc(24px + env(safe-area-inset-bottom));box-shadow:-12px 0 40px rgba(0,0,0,.25)}
+.fdb-public .fdb-peek h2{font-size:20px;font-weight:800;margin:0 0 14px;color:var(--db-ink);line-height:1.25}
+.fdb-public .fdb-peek dl{display:grid;grid-template-columns:minmax(90px,150px) 1fr;gap:10px 14px;margin:0}
+.fdb-public .fdb-peek dt{font-size:12.5px;color:var(--db-mute);padding-top:7px}
+.fdb-public .fdb-peek dd{margin:0;min-width:0}
+.fdb-public .fdb-peek dd .fdb-cell{cursor:default;white-space:pre-wrap}
+.fdb-public .fdb-count-line{font-size:12.5px;color:var(--db-mute);margin-right:4px;white-space:nowrap}
+`
+
 /**
  * A published database, read-only: its saved views as tabs (the default one
- * first shown), filtered and sorted as saved. A row links to its own page
- * only when that page is published.
+ * first shown). A visitor can search, filter, sort and choose columns for
+ * themselves (nothing is saved), open a row to read it in full, and download
+ * what they see as CSV. A row links to its own page only when that page is
+ * itself published.
  */
 export default function PublicDatabase({ page }) {
   const schema = page?.metadata?.database
   const rows = page?.database_rows || []
   const [viewId, setViewId] = useState(schema?.default_view)
   const [limit, setLimit] = useState(STEP)
-  const view = schema?.views?.find(v => v.id === viewId) || schema?.views?.[0]
-  const shown = useMemo(() => (view ? viewRows(rows, view, schema) : []), [rows, view, schema])
+  const [own, setOwn] = useState({})          // per view: the visitor's filter, sort, columns
+  const [search, setSearch] = useState('')
+  const [menu, setMenu] = useState(null)
+  const [compact, setCompact] = useState(true)
+  const [peek, setPeek] = useState(null)
+  const base = schema?.views?.find(v => v.id === viewId) || schema?.views?.[0]
+  const view = base ? { ...base, ...(own[base.id] || {}) } : null
+  const updateView = (patch) => setOwn(o => ({ ...o, [base.id]: { ...(o[base.id] || {}), ...patch } }))
+
+  const shown = useMemo(() => {
+    if (!view) return []
+    const list = viewRows(rows, view, schema)
+    const q = search.trim().toLowerCase()
+    if (!q) return list
+    const props = schema.properties
+    return list.filter(r => (r.title || '').toLowerCase().includes(q)
+      || props.some(p => p.type !== 'title' && valueText(r, p).toLowerCase().includes(q)))
+  }, [rows, view, schema, search])
+
+  useEffect(() => {
+    if (!peek) return undefined
+    const onKey = (e) => { if (e.key === 'Escape') setPeek(null) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [peek])
+
   if (!schema || !view) return <div style={{ color: 'var(--pv-mute)', fontSize: 14, padding: '40px 0', textAlign: 'center' }}>This database has no views.</div>
 
   const rowHref = (r) => (r.slug ? `/p/${encodeURIComponent(r.slug)}` : null)
   const paged = view.type === 'calendar' ? shown : shown.slice(0, limit)
-  const common = { schema, view, rows: paged, total: shown.length, readOnly: true, rowHref, onUpdateView: noop, onAddRow: noop, apiBase: API_BASE_URL }
+  const common = {
+    schema, view, rows: paged, total: shown.length, readOnly: true, rowHref, onUpdateView: noop, onAddRow: noop,
+    apiBase: API_BASE_URL, onOpenRow: setPeek,
+  }
+  const filterCount = cleanFilter(view.filter, schema)?.rules.length || 0
+  const changed = Boolean(own[base.id] && Object.keys(own[base.id]).length) || search.trim()
+  const cols = visibleProps(schema, view)
+
+  const exportCsv = () => {
+    const esc = (v) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
+    const guard = (s) => (/^[=+\-@\t\r]/.test(s) ? `'${s}` : s)
+    const lines = [cols.map(p => esc(p.name)).join(',')]
+    for (const r of shown) lines.push(cols.map(p => esc(guard(p.type === 'title' ? (r.title || '') : valueText(r, p)))).join(','))
+    downloadBlob(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }),
+      `${(page.title || 'database').replace(/[^\w\- ]+/g, '').trim() || 'database'}.csv`)
+  }
 
   return (
     <div className="fdb fdb-public" data-testid="public-database">
-      <style>{DB_CSS}</style>
-      {schema.views.length > 1 && (
-        <div className="fdb-bar">
-          <div className="fdb-tabs" role="tablist" aria-label="Views">
-            {schema.views.map(v => (
-              <button key={v.id} type="button" role="tab" className="fdb-tab" aria-selected={v.id === view.id} onClick={() => { setViewId(v.id); setLimit(STEP) }}>{v.name}</button>
-            ))}
-          </div>
+      <style>{DB_CSS + PUBLIC_CSS}</style>
+      <div className="fdb-bar" style={{ justifyContent: 'space-between' }}>
+        <div className="fdb-tabs" role="tablist" aria-label="Views">
+          {schema.views.map(v => (
+            <button key={v.id} type="button" role="tab" className="fdb-tab" aria-selected={v.id === view.id}
+              onClick={() => { setViewId(v.id); setLimit(STEP); setMenu(null) }}>{v.name}</button>
+          ))}
         </div>
-      )}
-      <div role="tabpanel" aria-label={view.name}>
+        <div className="fdb-tools">
+          <span className="fdb-count-line" aria-live="polite">
+            {shown.length === rows.length ? `${rows.length} rows` : `${shown.length} of ${rows.length} rows`}
+          </span>
+          <input className="fdb-input" type="search" placeholder="Search" aria-label="Search rows" value={search}
+            onChange={e => { setSearch(e.target.value); setLimit(STEP) }} style={{ width: 160, minHeight: 30 }} />
+          <span style={{ position: 'relative' }}>
+            <button type="button" className={`fdb-btn${filterCount ? ' on' : ''}`} aria-expanded={menu === 'filter'}
+              onClick={() => {
+                if (!view.filter?.rules?.length && menu !== 'filter') updateView({ filter: { op: 'and', rules: [newRule(schema.properties)] } })
+                setMenu(m => (m === 'filter' ? null : 'filter'))
+              }}>
+              Filter{filterCount ? ` · ${filterCount}` : ''}
+            </button>
+            {menu === 'filter' && (
+              <FilterMenu filter={view.filter} schema={schema} onChange={filter => updateView({ filter })}
+                onClose={() => { setMenu(null); if (!cleanFilter(view.filter, schema)) updateView({ filter: null }) }} />
+            )}
+          </span>
+          <span style={{ position: 'relative' }}>
+            <button type="button" className={`fdb-btn${view.sort?.length ? ' on' : ''}`} aria-expanded={menu === 'sort'}
+              onClick={() => setMenu(m => (m === 'sort' ? null : 'sort'))}>
+              Sort{view.sort?.length ? ` · ${view.sort.length}` : ''}
+            </button>
+            {menu === 'sort' && <SortMenu sort={view.sort || []} schema={schema} onChange={sort => updateView({ sort })} onClose={() => setMenu(null)} />}
+          </span>
+          {view.type !== 'calendar' && (
+            <span style={{ position: 'relative' }}>
+              <button type="button" className="fdb-btn" aria-expanded={menu === 'props'} onClick={() => setMenu(m => (m === 'props' ? null : 'props'))}>Columns</button>
+              {menu === 'props' && <PropertiesMenu view={view} schema={schema} onChange={updateView} onClose={() => setMenu(null)} />}
+            </span>
+          )}
+          {view.type === 'table' && (
+            <button type="button" className={`fdb-btn${compact ? '' : ' on'}`} aria-pressed={!compact}
+              title={compact ? 'Show every line of long text' : 'Show three lines per cell'}
+              onClick={() => setCompact(c => !c)}>{compact ? 'Full text' : 'Compact'}</button>
+          )}
+          <button type="button" className="fdb-btn" onClick={exportCsv} title="Download the rows shown as CSV">⇩ CSV</button>
+          {changed && (
+            <button type="button" className="fdb-btn" onClick={() => { setOwn(o => ({ ...o, [base.id]: {} })); setSearch('') }}>Reset</button>
+          )}
+        </div>
+      </div>
+      <div role="tabpanel" aria-label={view.name} className={compact ? 'fdb-compact' : undefined}>
         {view.type === 'table' && <TableView {...common} />}
         {view.type === 'board' && <BoardView {...common} onMove={noop} />}
         {view.type === 'gallery' && <GalleryView {...common} />}
         {view.type === 'calendar' && <CalendarView {...common} onReschedule={noop} />}
       </div>
+      {!shown.length && rows.length > 0 && (
+        <div className="fdb-count" style={{ padding: '24px 0', textAlign: 'center' }}>No rows match. <button type="button" className="fdb-btn" onClick={() => { setOwn(o => ({ ...o, [base.id]: {} })); setSearch('') }}>Clear search and filters</button></div>
+      )}
       {paged.length < shown.length && (
         <button type="button" className="fdb-add-row" onClick={() => setLimit(l => l + STEP)}>
           Show more ({shown.length - paged.length} more)
         </button>
+      )}
+      {peek && (
+        <div className="fdb-peek-back" onClick={e => { if (e.target === e.currentTarget) setPeek(null) }}>
+          <aside className="fdb-peek" role="dialog" aria-modal="true" aria-label={peek.title || 'Row'}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'flex-start' }}>
+              <h2>{peek.icon ? `${peek.icon} ` : ''}{peek.title || 'Untitled'}</h2>
+              <button type="button" className="fdb-btn" onClick={() => setPeek(null)} aria-label="Close">✕</button>
+            </div>
+            <dl>
+              {schema.properties.filter(p => p.type !== 'title').map(p => (
+                <div key={p.id} style={{ display: 'contents' }}>
+                  <dt>{p.name}</dt>
+                  <dd><PropDisplay prop={p} row={peek} /></dd>
+                </div>
+              ))}
+            </dl>
+            {rowHref(peek) && <p style={{ marginTop: 18 }}><a href={rowHref(peek)} className="fdb-btn" style={{ border: '1px solid var(--db-line)' }}>Open its page ↗</a></p>}
+          </aside>
+        </div>
       )}
     </div>
   )

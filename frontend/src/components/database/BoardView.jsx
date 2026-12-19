@@ -112,7 +112,8 @@ export default function BoardView({ schema, view, rows, readOnly, onMove, onAddR
                 <div key={row.id} style={{ position: 'relative' }}>
                   {showLine && <div className="fdb-dropline" aria-hidden="true" />}
                   {readOnly ? (
-                    href ? <a className="fdb-card" href={href} style={{ textDecoration: 'none', cursor: 'pointer' }}>{body}</a>
+                    onOpenRow ? <button type="button" className="fdb-card" onClick={() => onOpenRow(row)} style={{ width: '100%', textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit' }}>{body}</button>
+                      : href ? <a className="fdb-card" href={href} style={{ textDecoration: 'none', cursor: 'pointer' }}>{body}</a>
                       : <div className="fdb-card" style={{ cursor: 'default' }}>{body}</div>
                   ) : (
                     <div className={`fdb-card${dragId === row.id ? ' dragging' : ''}`} draggable role="button" tabIndex={0}

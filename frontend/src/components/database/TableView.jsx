@@ -34,7 +34,10 @@ const TableRow = memo(function TableRow({ row, cols, readOnly, selectable, selec
               <div style={{ flex: 1, minWidth: 0 }}>
                 {readOnly
                   ? <div className="fdb-cell ro" style={{ color: 'var(--db-ink)' }}>
-                      {rowHref?.(row) ? <a href={rowHref(row)} style={{ color: 'inherit', fontWeight: 600, textDecoration: 'underline', textUnderlineOffset: 3, textDecorationColor: 'var(--db-line)' }}>{row.title || 'Untitled'}</a> : <PropDisplay prop={p} row={row} />}
+                      {h.canOpen
+                        ? <button type="button" onClick={() => h.open(row)} title="Read this row in full"
+                            style={{ all: 'unset', cursor: 'pointer', fontWeight: 600, textDecoration: 'underline', textUnderlineOffset: 3, textDecorationColor: 'var(--db-line)' }}>{row.title || 'Untitled'}</button>
+                        : rowHref?.(row) ? <a href={rowHref(row)} style={{ color: 'inherit', fontWeight: 600, textDecoration: 'underline', textUnderlineOffset: 3, textDecorationColor: 'var(--db-line)' }}>{row.title || 'Untitled'}</a> : <PropDisplay prop={p} row={row} />}
                     </div>
                   : <PropCell prop={p} row={row} onChange={v => h.change(row.id, 'title', v)} />}
               </div>

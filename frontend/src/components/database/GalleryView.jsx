@@ -45,7 +45,8 @@ export default function GalleryView({ schema, view, rows, readOnly, onOpenRow, o
           return (
             <div role="listitem" key={row.id} style={{ display: 'flex', minWidth: 0 }}>
               {readOnly
-                ? (href ? <a className="fdb-gcard" href={href} style={{ textDecoration: 'none', flex: 1 }}>{inner}</a>
+                ? (onOpenRow ? <button type="button" className="fdb-gcard" style={{ flex: 1 }} onClick={() => onOpenRow(row)}>{inner}</button>
+                  : href ? <a className="fdb-gcard" href={href} style={{ textDecoration: 'none', flex: 1 }}>{inner}</a>
                   : <div className="fdb-gcard" style={{ cursor: 'default', flex: 1 }}>{inner}</div>)
                 : <button type="button" className="fdb-gcard" style={{ flex: 1 }} onClick={() => onOpenRow?.(row)}>{inner}</button>}
             </div>

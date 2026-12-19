@@ -1,5 +1,5 @@
 // Styles for databases, shared by the editor (app theme: html.dark) and the
-// public viewer (.fdb-public: the visitor's prefers-color-scheme, or the
+// public viewer (.fdb-public: light, or dark when the visitor picks it with the
 // viewer's light/dark switch, html[data-pv-theme]).
 
 const LIGHT = `
@@ -37,7 +37,6 @@ html.dark .fdb{${DARK}}
   --db-bg:var(--pv-card);--db-soft:var(--pv-subtle);--db-pop:var(--pv-card);--db-input:var(--pv-card);
   --db-accent:#2563eb;--db-accent-soft:var(--pv-accent-soft);--db-hover:rgba(100,116,139,.08)}
 html.dark .fdb-public{${LIGHT}}
-@media (prefers-color-scheme: dark){html:not([data-pv-theme="light"]) .fdb-public{${DARK}}}
 html[data-pv-theme="dark"] .fdb-public{${DARK}}
 .fdb *{box-sizing:border-box}
 .fdb button{font:inherit;color:inherit}
