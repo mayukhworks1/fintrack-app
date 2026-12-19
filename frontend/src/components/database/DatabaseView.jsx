@@ -11,6 +11,7 @@ import GalleryView from './GalleryView'
 import CalendarView from './CalendarView'
 import CsvImportDialog from './CsvImportDialog'
 import SheetSyncDialog from './SheetSyncDialog'
+import VisitorNotesPanel from './VisitorNotesPanel'
 import RowPeek, { rowIsBlank } from './RowPeek'
 import { FilterMenu, PropertiesMenu, SortMenu, newRule } from './ViewMenus'
 import {
@@ -108,6 +109,8 @@ export default function DatabaseView({ pageId, onOpenRow, isMobile }) {
   const [menu, setMenu] = useState(null) // 'filter' | 'sort' | 'props' | 'add-view' | 'more'
   const [importOpen, setImportOpen] = useState(false)
   const [syncOpen, setSyncOpen] = useState(false)
+  const [notesOpen, setNotesOpen] = useState(() => { try { return new URLSearchParams(location.search).get('visitorNotes') === '1' } catch { return false } })
+  const [openNotes, setOpenNotes] = useState(0)
   const [syncSource, setSyncSource] = useState(null)
   const [syncing, setSyncing] = useState(false)
   const [search, setSearch] = useState('')
@@ -144,6 +147,14 @@ export default function DatabaseView({ pageId, onOpenRow, isMobile }) {
   }, [])
 
   // ── Load: the database and the first rows in one request ────────────────
+  // How many visitor notes wait for a look (shown on the toolbar button).
+  useEffect(() => {
+    if (typeof api.pages?.visitorNotes !== 'function') return
+    let alive = true
+    api.pages.visitorNotes(pageId).then(r => { if (alive) setOpenNotes((r?.notes || []).filter(n => !n.resolved).length) }).catch(() => {})
+    return () => { alive = false }
+  }, [pageId])
+
   useEffect(() => {
     let alive = true
     setLoading(true); setError('')
@@ -590,6 +601,10 @@ export default function DatabaseView({ pageId, onOpenRow, isMobile }) {
               {syncing ? 'Updating…' : '⟳ Update from sheet'}
             </button>
           )}
+          {(isPublished || openNotes > 0) && (
+            <button type="button" className={`fdb-btn${openNotes ? ' on' : ''}`} onClick={() => setNotesOpen(true)}
+              title="Notes visitors left on cells of the shared page">Visitor notes{openNotes ? ` · ${openNotes}` : ''}</button>
+          )}
           <button type="button" className="fdb-btn primary" onClick={() => addRow()}>New</button>
         </div>
       </div>
@@ -621,6 +636,8 @@ export default function DatabaseView({ pageId, onOpenRow, isMobile }) {
           onOpenPage={onOpenRow ? (row) => { cells.flushAll(); onOpenRow(row) } : undefined} />
       )}
 
+      <VisitorNotesPanel open={notesOpen} onClose={() => setNotesOpen(false)} pageId={pageId}
+        rowsById={Object.fromEntries(rows.map(r => [r.id, r]))} onCount={setOpenNotes} />
       <SheetSyncDialog open={syncOpen} onClose={() => setSyncOpen(false)} dbId={pageId} source={syncSource}
         onSynced={res => {
           if (res?.database) adopt(res.database)

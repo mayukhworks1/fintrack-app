@@ -462,6 +462,8 @@ def _notification_dict(r: Any) -> dict:
         extra["access_request"] = {k: payload.get(k) for k in (
             "view_token", "view_title", "resource_type", "request_id", "requester_name", "requester_email",
             "page_id", "page_slug")}
+    if r["kind"] == "visitor_note":
+        extra["visitor_note"] = {k: payload.get(k) for k in ("visitor_name", "note_id", "cells")}
     return {
         **extra,
         "id": str(r["id"]),

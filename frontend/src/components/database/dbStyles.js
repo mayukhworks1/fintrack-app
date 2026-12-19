@@ -67,6 +67,10 @@ html[data-pv-theme="dark"] .fdb-public{${DARK}}
 .fdb-scroll{overflow:auto;max-width:100%;-webkit-overflow-scrolling:touch}
 .fdb-table{border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:100%}
 .fdb-table th,.fdb-table td{border-bottom:1px solid var(--db-line);border-right:1px solid var(--db-line);padding:0;vertical-align:top;background:var(--db-bg)}
+.fdb-table td.fdb-picked{background:color-mix(in srgb,var(--db-accent) 12%,var(--db-bg));box-shadow:inset 0 0 0 1.5px var(--db-accent)}
+.fdb-table td.fdb-noted{position:relative}
+.fdb-table td.fdb-noted::after{content:"";position:absolute;top:0;right:0;border-style:solid;border-width:0 9px 9px 0;border-color:transparent #f59e0b transparent transparent}
+.fdb-table td[data-row]{cursor:cell}
 .fdb-table .fdb-pin-edge{box-shadow:6px 0 8px -6px rgba(15,23,42,.18)}
 .fdb-pinbtn{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:none;padding:2px 3px;font-size:11px;line-height:1;cursor:pointer;opacity:0;filter:grayscale(1);border-radius:4px}
 .fdb-table th:hover .fdb-pinbtn,.fdb-pinbtn:focus-visible{opacity:.6}

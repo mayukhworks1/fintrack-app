@@ -2516,7 +2516,7 @@ def _page_list_dict(row) -> dict:
 
 
 # Settings that only matter to the author and say nothing a visitor needs.
-_PRIVATE_META_KEYS = ("folder", "sync_source")
+_PRIVATE_META_KEYS = ("folder", "sync_source")  # visitor_notes_off stays public: the page needs it
 
 # A protected page's render token is short-lived: long enough to load the page,
 # too short to be worth passing around as a way to fetch its source.

@@ -428,7 +428,7 @@ describe('PublicDatabase', () => {
     // A row opens to be read in full; a published row also links to its page.
     fireEvent.click(screen.getByRole('button', { name: 'File GST' }))
     const panel = screen.getByRole('dialog', { name: 'File GST' })
-    expect(within(panel).getByRole('link', { name: /Open its page/ })).toHaveAttribute('href', '/p/file-gst')
+    expect(within(panel).getByRole('link', { name: /Open page/ })).toHaveAttribute('href', '/p/file-gst')
     fireEvent.click(within(panel).getByRole('button', { name: 'Close' }))
     fireEvent.click(screen.getByRole('button', { name: 'Pay rent' }))
     expect(within(screen.getByRole('dialog', { name: 'Pay rent' })).queryByRole('link')).toBeNull()

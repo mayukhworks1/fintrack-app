@@ -25,7 +25,7 @@ function pinAttrs(pins, id, head = false) {
 }
 
 /** One body row. Memoised: an edit re-renders only the row it changed. */
-const TableRow = memo(function TableRow({ row, cols, readOnly, selectable, selected, people, h, rowHref, pins }) {
+const TableRow = memo(function TableRow({ row, cols, readOnly, selectable, selected, people, h, rowHref, pins, cells }) {
   return (
     <tr aria-selected={selected || undefined}>
       {selectable && (
@@ -36,8 +36,20 @@ const TableRow = memo(function TableRow({ row, cols, readOnly, selectable, selec
           </div>
         </td>
       )}
-      {cols.map(p => (
-        <td key={p.id} {...pinAttrs(pins, p.id)}>
+      {cols.map(p => {
+        // Cells a viewer can pick (click, shift-click a range, Ctrl/Cmd-click
+        // to add) to leave a note on; cells with notes carry a marker.
+        const pin = pinAttrs(pins, p.id)
+        const picked = cells?.picked?.(row.id, p.id)
+        const noted = cells?.notes?.(row.id, p.id) || 0
+        const cls = [pin.className, picked ? 'fdb-picked' : '', noted ? 'fdb-noted' : ''].filter(Boolean).join(' ') || undefined
+        return (
+        <td key={p.id} className={cls} style={pin.style}
+          data-row={cells ? row.id : undefined} data-prop={cells ? p.id : undefined}
+          aria-selected={cells ? !!picked : undefined}
+          title={noted ? `${noted} note${noted === 1 ? '' : 's'} here` : undefined}
+          onMouseDown={cells ? (e => { if (e.shiftKey || e.metaKey || e.ctrlKey) e.preventDefault() }) : undefined}
+          onClick={cells ? (e => { if (!e.target.closest('button, a')) cells.pick(row.id, p.id, e) }) : undefined}>
           {p.type === 'title' ? (
             <div className="fdb-titlecell">
               {row.icon && <span aria-hidden="true" style={{ padding: '6px 0 0 8px' }}>{row.icon}</span>}
@@ -61,7 +73,8 @@ const TableRow = memo(function TableRow({ row, cols, readOnly, selectable, selec
               onChange={v => h.change(row.id, p.id, v)} />
           )}
         </td>
-      ))}
+        )
+      })}
       {!readOnly && <td />}
     </tr>
   )
@@ -166,6 +179,7 @@ export default function TableView({
   onCreateOption, onDeleteRows, onLoadMore, onSortBy, onFilterBy, rowHref,
   arrange = false,   // read-only, but the viewer may resize, reorder, sort and total for themselves
   pinned = null, onTogglePin,   // frozen column ids (a viewer's choice), kept at the left
+  cells = null,   // { picked(rowId, propId), notes(rowId, propId), pick(rowId, propId, event) }
 }) {
   const narrow = useMediaQuery('(max-width: 640px)')
   const props = useMemo(() => {
@@ -290,7 +304,7 @@ export default function TableView({
           <tbody>
             {shown.map(row => (
               <TableRow key={row.id} row={row} cols={props} readOnly={readOnly} selectable={selectable}
-                selected={selected.has(row.id)} people={people} h={h} rowHref={rowHref} pins={pins} />
+                selected={selected.has(row.id)} people={people} h={h} rowHref={rowHref} pins={pins} cells={cells} />
             ))}
           </tbody>
           <tfoot className="fdb-foot">

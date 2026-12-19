@@ -1018,6 +1018,13 @@ export const api = {
       const data = await r.json().catch(() => ({}))
       return r.status === 410 ? { ...(data || {}), expired: true } : data
     }),
+    // Notes visitors leave on cells of a shared database, and the owner's side.
+    publicNotes:   (slug)       => request(`/api/public/pages/${encodeURIComponent(slug)}/notes`, { fresh: true, cacheTtl: 0 }, 0),
+    publicAddNote: (slug, data) => request(`/api/public/pages/${encodeURIComponent(slug)}/notes`, { method: 'POST', body: JSON.stringify(data) }, 0),
+    visitorNotes:  (id)         => request(`/api/pages/${id}/visitor-notes`, { fresh: true, cacheTtl: 0 }),
+    resolveVisitorNote: (id, noteId, reopen = false) => request(`/api/pages/${id}/visitor-notes/${noteId}/${reopen ? 'reopen' : 'resolve'}`, { method: 'POST' }),
+    deleteVisitorNote:  (id, noteId) => request(`/api/pages/${id}/visitor-notes/${noteId}`, { method: 'DELETE' }),
+    visitorNoteSettings: (id, enabled) => request(`/api/pages/${id}/visitor-notes/settings`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
     // "Request the password" for a protected page, and the owner's side of it.
     publicRequestAccess: (slug, data) => request(`/api/public/pages/${encodeURIComponent(slug)}/access-request`, {
       method: 'POST', body: JSON.stringify(data),

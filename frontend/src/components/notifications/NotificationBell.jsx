@@ -26,6 +26,7 @@ export function notificationHref(n) {
     if (n.access_request?.page_id) return `/pages/${n.access_request.page_id}?share=requests`
     return `${LINKS_PAGE[n.access_request?.resource_type] || '/status'}?links=requests`
   }
+  if (n?.kind === 'visitor_note' && n.page_id) return `/pages/${n.page_id}?visitorNotes=1`
   if (!n?.page_id) return '/pages'
   const q = new URLSearchParams({ page: n.page_id, comments: '1' })
   if (n.thread_id) q.set('thread', n.thread_id)
@@ -102,11 +103,13 @@ function Dropdown({ anchorRect, variant, onClose }) {
                   borderBottom: '1px solid var(--border)', cursor: 'pointer', color: 'inherit',
                   background: n.read ? 'transparent' : 'var(--accent-dim, rgba(0,113,227,0.06))',
                 }}>
-                <Avatar person={n.kind === 'access_request' ? { name: n.access_request?.requester_name || 'Visitor' } : n.actor} size={28} />
+                <Avatar person={n.kind === 'access_request' ? { name: n.access_request?.requester_name || 'Visitor' } : n.kind === 'visitor_note' ? { name: n.visitor_note?.visitor_name || 'Visitor' } : n.actor} size={28} />
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <span style={{ display: 'block', fontSize: 12.5, lineHeight: 1.4 }}>
                     {n.kind === 'access_request'
                       ? <><strong>{n.access_request?.requester_name || 'Someone'}</strong> asked for the password to <strong>{n.access_request?.view_title || 'a shared link'}</strong></>
+                      : n.kind === 'visitor_note'
+                      ? <><strong>{n.visitor_note?.visitor_name || 'A visitor'}</strong> left a note on <strong>{n.page_title || 'a shared page'}</strong>{n.visitor_note?.cells ? ` (${n.visitor_note.cells})` : ''}</>
                       : <><strong>{n.actor?.name || 'Someone'}</strong> {verb(n.kind)} <strong>{n.page_title || 'Untitled'}</strong></>}
                   </span>
                   {n.excerpt && (
