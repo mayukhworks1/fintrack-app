@@ -14,8 +14,18 @@ const widthOf = (view, p, narrow) => (narrow
 // thousands of rows to show the first screenful.
 export const RENDER_STEP = 200
 
+// A frozen column stays in view while the table scrolls sideways.
+function pinAttrs(pins, id, head = false) {
+  const left = pins?.[id]
+  if (left == null) return {}
+  return {
+    className: `fdb-pin${pins.__last === id ? ' fdb-pin-edge' : ''}`,
+    style: { position: 'sticky', left, zIndex: head ? 4 : 1 },
+  }
+}
+
 /** One body row. Memoised: an edit re-renders only the row it changed. */
-const TableRow = memo(function TableRow({ row, cols, readOnly, selectable, selected, people, h, rowHref }) {
+const TableRow = memo(function TableRow({ row, cols, readOnly, selectable, selected, people, h, rowHref, pins }) {
   return (
     <tr aria-selected={selected || undefined}>
       {selectable && (
@@ -27,7 +37,7 @@ const TableRow = memo(function TableRow({ row, cols, readOnly, selectable, selec
         </td>
       )}
       {cols.map(p => (
-        <td key={p.id}>
+        <td key={p.id} {...pinAttrs(pins, p.id)}>
           {p.type === 'title' ? (
             <div className="fdb-titlecell">
               {row.icon && <span aria-hidden="true" style={{ padding: '6px 0 0 8px' }}>{row.icon}</span>}
@@ -57,12 +67,12 @@ const TableRow = memo(function TableRow({ row, cols, readOnly, selectable, selec
   )
 })
 
-function HeaderCell({ prop, view, width, readOnly, arrange, onCycleSort, onResize, onResizeEnd, menuProps, dragProps }) {
+function HeaderCell({ prop, view, width, readOnly, arrange, onCycleSort, onResize, onResizeEnd, menuProps, dragProps, pins, onTogglePin }) {
   const [open, setOpen] = useState(false)
   const startRef = useRef(null)
   const meta = typeMeta(prop.type)
   return (
-    <th style={{ width }} scope="col" aria-sort={(() => {
+    <th className={pinAttrs(pins, prop.id, true).className} style={{ width, ...(pinAttrs(pins, prop.id, true).style || {}) }} scope="col" aria-sort={(() => {
       const s = (view.sort || []).find(x => x.prop === prop.id)
       return s ? (s.dir === 'asc' ? 'ascending' : 'descending') : undefined
     })()} {...dragProps}>
@@ -70,7 +80,7 @@ function HeaderCell({ prop, view, width, readOnly, arrange, onCycleSort, onResiz
         {readOnly && arrange ? (
           // A visitor sorts by clicking a heading: ascending, descending, off.
           <button type="button" className="fdb-th" onClick={() => onCycleSort?.(prop.id)}
-            title={`Sort by ${prop.name}`} style={{ cursor: 'pointer' }}>
+            title={`Sort by ${prop.name}`} style={{ cursor: 'pointer', paddingRight: onTogglePin ? 26 : undefined }}>
             <span aria-hidden="true" style={{ color: 'var(--db-mute)', fontSize: 12 }}>{meta.glyph}</span>
             <span className="n">{prop.name}</span>
             {(() => {
@@ -78,7 +88,14 @@ function HeaderCell({ prop, view, width, readOnly, arrange, onCycleSort, onResiz
               return sd ? <span aria-hidden="true" style={{ marginLeft: 'auto', color: 'var(--db-accent)' }}>{sd.dir === 'asc' ? '↑' : '↓'}</span> : null
             })()}
           </button>
-        ) : (
+        ) : null}
+        {readOnly && arrange && onTogglePin ? (
+          <button type="button" className="fdb-pinbtn" aria-pressed={pins?.[prop.id] != null}
+            onClick={() => onTogglePin(prop.id)}
+            title={pins?.[prop.id] != null ? `Unfreeze ${prop.name}` : `Freeze ${prop.name} (keep it in view)`}
+            aria-label={pins?.[prop.id] != null ? `Unfreeze ${prop.name}` : `Freeze ${prop.name}`}>📌</button>
+        ) : null}
+        {readOnly && arrange ? null : (
           <button type="button" className="fdb-th" disabled={readOnly} aria-haspopup={readOnly ? undefined : 'dialog'}
             aria-expanded={open} onClick={() => setOpen(o => !o)} style={{ cursor: readOnly ? 'default' : 'pointer' }}>
             <span aria-hidden="true" style={{ color: 'var(--db-mute)', fontSize: 12 }}>{meta.glyph}</span>
@@ -148,9 +165,15 @@ export default function TableView({
   onUpdateView, onUpdateProp, onDeleteProp, onAddProp, onRowChange, onAddRow, onOpenRow,
   onCreateOption, onDeleteRows, onLoadMore, onSortBy, onFilterBy, rowHref,
   arrange = false,   // read-only, but the viewer may resize, reorder, sort and total for themselves
+  pinned = null, onTogglePin,   // frozen column ids (a viewer's choice), kept at the left
 }) {
-  const props = useMemo(() => visibleProps(schema, view), [schema, view])
   const narrow = useMediaQuery('(max-width: 640px)')
+  const props = useMemo(() => {
+    const vis = visibleProps(schema, view)
+    if (!pinned?.length) return vis
+    const pins = pinned.filter(id => vis.some(p => p.id === id)).slice(0, narrow ? 1 : 4)
+    return [...pins.map(id => vis.find(p => p.id === id)), ...vis.filter(p => !pins.includes(p.id))]
+  }, [schema, view, pinned, narrow])
   const selectable = !readOnly && !narrow
   const [liveW, setLiveW] = useState({})
   const [selected, setSelected] = useState(() => new Set())
@@ -187,6 +210,19 @@ export default function TableView({
     setDragCol(null)
   }
 
+  const pins = useMemo(() => {
+    if (!pinned?.length) return null
+    const out = {}
+    let x = selectable ? 36 : 0
+    const limitN = narrow ? 1 : 4
+    for (const p of props) {
+      if (!pinned.includes(p.id) || Object.keys(out).length >= limitN) break
+      out[p.id] = x
+      out.__last = p.id
+      x += liveW[p.id] || widthOf(view, p, narrow)
+    }
+    return Object.keys(out).length ? out : null
+  }, [pinned, props, liveW, view, narrow, selectable])
   const tableWidth = props.reduce((s, p) => s + (liveW[p.id] || widthOf(view, p, narrow)), 0) + (readOnly ? 0 : 44) + (selectable ? 36 : 0)
 
   return (
@@ -216,7 +252,7 @@ export default function TableView({
                 </th>
               )}
               {props.map(p => (
-                <HeaderCell key={p.id} prop={p} view={view} readOnly={readOnly} arrange={arrange}
+                <HeaderCell key={p.id} prop={p} view={view} readOnly={readOnly} arrange={arrange} pins={pins} onTogglePin={onTogglePin}
                   onCycleSort={id => {
                     const cur = (view.sort || []).find(x => x.prop === id)
                     onUpdateView({ sort: !cur ? [{ prop: id, dir: 'asc' }] : cur.dir === 'asc' ? [{ prop: id, dir: 'desc' }] : [] })
@@ -254,7 +290,7 @@ export default function TableView({
           <tbody>
             {shown.map(row => (
               <TableRow key={row.id} row={row} cols={props} readOnly={readOnly} selectable={selectable}
-                selected={selected.has(row.id)} people={people} h={h} rowHref={rowHref} />
+                selected={selected.has(row.id)} people={people} h={h} rowHref={rowHref} pins={pins} />
             ))}
           </tbody>
           <tfoot className="fdb-foot">

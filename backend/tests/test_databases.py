@@ -740,3 +740,39 @@ def test_sheet_id_parsing():
     assert R.sheet_id("https://docs.google.com/spreadsheets/d/1h8HEQni-iAfiYqnxRJT6rpGFakZq4ixnFLruFykavMs/edit#gid=0") \
         == "1h8HEQni-iAfiYqnxRJT6rpGFakZq4ixnFLruFykavMs"
     assert R.sheet_id("https://evil.example/spreadsheets/d/abc") is None
+
+
+class TestPeopleLists:
+    def test_splitting_names(self):
+        assert D.split_list("Sakshi, Shami") == ["Sakshi", "Shami"]
+        assert D.split_list("Umika & Sakshi") == ["Umika", "Sakshi"]
+        assert D.split_list("Sakshi; Ujjawal and Hardik") == ["Sakshi", "Ujjawal", "Hardik"]
+        assert D.split_list("Web team / Sakshi") == ["Web team / Sakshi"]
+
+    def test_a_name_list_column_becomes_a_multi_select_of_people(self):
+        header = ["Activity", "Dependency (people)", "Latest update"]
+        rows = [["A", "Sakshi, Shami", "x, y and a long sentence here"], ["B", "Ujjawal", "y"],
+                ["C", "Sakshi", "z"], ["D", "Umika, Sakshi", "w"], ["E", "", "v"]]
+        schema, mapping = D.infer_schema(header, rows)
+        dep = next(p for p in schema["properties"] if p["name"] == "Dependency (people)")
+        assert dep["type"] == "multi_select"
+        assert sorted(o["name"] for o in dep["options"]) == ["Sakshi", "Shami", "Ujjawal", "Umika"]
+        assert next(p for p in schema["properties"] if p["name"] == "Latest update")["type"] == "text"
+
+    def test_updating_from_a_sheet_turns_a_combined_dropdown_into_people(self, db):
+        import base64
+        before = {"Tracker": [["Activity", "Dependency (people)"], ["A", "Sakshi"], ["B", "Hardik"], ["C", "Sakshi"], ["D", "Hardik"]]}
+        after = {"Tracker": [["Activity", "Dependency (people)"], ["A", "Sakshi, Shami"], ["B", "Hardik"],
+                             ["C", "Sakshi and Ujjawal"], ["D", "Hardik"]]}
+        made = db.call(lambda: R.create_databases_from_xlsx(
+            R.FromXlsxBody(data=base64.b64encode(_xlsx(before)).decode()), req(db.alice), "editor"))["databases"][0]
+        dep0 = next(p for p in made["database"]["properties"] if p["name"] == "Dependency (people)")
+        assert dep0["type"] == "select"
+        res = db.call(lambda: R.sync_from_sheet(made["id"], R.SyncBody(data=base64.b64encode(_xlsx(after)).decode()),
+                                                req(db.alice), "editor"))
+        dep = next(p for p in res["database"]["properties"] if p["name"] == "Dependency (people)")
+        assert dep["type"] == "multi_select"
+        names = {o["id"]: o["name"] for o in dep["options"]}
+        q = db.call(lambda: R.query_rows(made["id"], R.QueryBody(), req(db.alice), "editor"))
+        a = next(r for r in q["rows"] if r["title"] == "A")
+        assert sorted(names[i] for i in a["props"][dep["id"]]) == ["Sakshi", "Shami"]

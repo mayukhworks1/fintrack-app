@@ -1254,6 +1254,40 @@ _CSV_NUM_RE = re.compile(r"^-?[₹$€£]?\s?-?\d[\d,]*(\.\d+)?%?$")
 _CSV_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+_LIST_SPLIT_RE = re.compile(r"\s*(?:,|;|&|\band\b)\s*", re.IGNORECASE)
+_PEOPLE_NAMES = ("dependency", "dependencies", "owner", "owners", "people", "person", "assignee",
+                 "assignees", "assigned", "members", "responsible", "who")
+
+
+def split_list(value: str) -> list[str]:
+    """"Sakshi, Shami", "Umika & Sakshi", "Sakshi and Ujjawal" as their names.
+    A slash is not a separator: "Web team / Sakshi" is one value."""
+    return [p.strip() for p in _LIST_SPLIT_RE.split(value or "") if p and p.strip()]
+
+
+def is_list_column(name: str, values: list[str]) -> bool:
+    """A column whose cells are short lists of names: some cells hold two or
+    more short parts, every part is a few words, and the names repeat
+    across cells, or the column is named like people (Owner, Dependency…)."""
+    filled = [v for v in values if v and v.strip()]
+    if not filled:
+        return False
+    parts = [split_list(v) for v in filled]
+    multi = sum(1 for p in parts if len(p) > 1)
+    if multi < max(1, len(filled) // 10):
+        return False
+    if any(len(x.split()) > 3 or len(x) > 30 for p in parts for x in p):
+        return False
+    names = [x.lower() for p in parts for x in p]
+    distinct = set(names)
+    lname = (name or "").lower()
+    return len(distinct) <= 40 and (any(k in lname for k in _PEOPLE_NAMES) or len(distinct) < len(names))
+
+
+def as_list_cell(value: str) -> str:
+    return ", ".join(split_list(value))
+
+
 def infer_schema(header: list[str], rows: list[list[str]]) -> tuple[dict, list[dict]]:
     """A schema for a CSV: one property per column, and the import mapping.
 
@@ -1274,6 +1308,8 @@ def infer_schema(header: list[str], rows: list[list[str]]) -> tuple[dict, list[d
             ptype = "number"
         elif filled and all(_CSV_DATE_RE.match(v) for v in filled):
             ptype = "date"
+        elif is_list_column(name, filled):
+            ptype = "multi_select"
         elif filled and len(distinct) <= 20 and all(len(v) <= 40 for v in filled) and (
                 any(k in lname for k in _DROPDOWN_NAMES)
                 or (n >= 4 and len(distinct) <= max(2, n // 2))):
@@ -1299,6 +1335,15 @@ def infer_schema(header: list[str], rows: list[list[str]]) -> tuple[dict, list[d
             continue
         pid = new_id("p")
         prop = {"id": pid, "name": pname, "type": c["type"], "options": []}
+        if c["type"] == "multi_select":
+            seen = set()
+            for v in c["values"]:
+                for part in split_list(v):
+                    if part.lower() in seen or len(prop["options"]) >= MAX_OPTIONS:
+                        continue
+                    seen.add(part.lower())
+                    prop["options"].append({"id": new_id("o"), "name": part[:MAX_NAME],
+                                            "color": COLORS[(len(prop["options"]) + 4) % len(COLORS)]})
         if c["type"] == "select":
             seen, palette = set(), 0
             for v in c["values"]:

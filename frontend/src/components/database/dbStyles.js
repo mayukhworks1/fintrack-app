@@ -67,6 +67,10 @@ html[data-pv-theme="dark"] .fdb-public{${DARK}}
 .fdb-scroll{overflow:auto;max-width:100%;-webkit-overflow-scrolling:touch}
 .fdb-table{border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:100%}
 .fdb-table th,.fdb-table td{border-bottom:1px solid var(--db-line);border-right:1px solid var(--db-line);padding:0;vertical-align:top;background:var(--db-bg)}
+.fdb-table .fdb-pin-edge{box-shadow:6px 0 8px -6px rgba(15,23,42,.18)}
+.fdb-pinbtn{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:none;padding:2px 3px;font-size:11px;line-height:1;cursor:pointer;opacity:0;filter:grayscale(1);border-radius:4px}
+.fdb-table th:hover .fdb-pinbtn,.fdb-pinbtn:focus-visible{opacity:.6}
+.fdb-pinbtn[aria-pressed=true]{opacity:1;filter:none}
 .fdb-table th:last-child,.fdb-table td:last-child{border-right:none}
 .fdb-table th{position:sticky;top:0;z-index:2;text-align:left;font-weight:600;font-size:12.5px;color:var(--db-text);background:var(--db-soft)}
 .fdb-th{position:relative;display:flex;align-items:center;gap:6px;padding:7px 8px;cursor:pointer;user-select:none;min-height:34px;width:100%;border:none;background:none;text-align:left;font-weight:600;color:var(--db-text)}

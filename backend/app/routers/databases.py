@@ -1086,9 +1086,19 @@ async def _check_parent(conn, parent_id, user_id, auth_role) -> None:
         raise HTTPException(403, "Access denied")
 
 
+def _list_cells(data: list[list[str]], cols) -> list[list[str]]:
+    """Cells of name-list columns written as "A, B" whatever separated them."""
+    cols = set(cols)
+    if not cols:
+        return data
+    return [[D.as_list_cell(v) if i in cols else v for i, v in enumerate(r)] for r in data]
+
+
 async def _database_from_grid(conn, title, header, data, parent_id, user_id) -> dict:
     try:
         raw, mapping = D.infer_schema(header, data)
+        types = {p["id"]: p["type"] for p in raw["properties"]}
+        data = _list_cells(data, [m["column"] for m in mapping if types.get(m.get("prop")) == "multi_select"])
         schema = D.normalize_schema(raw)
         new_schema, plan = D.plan_import(schema, header, mapping)
         rows = D.import_rows(new_schema, data, plan)
@@ -1201,6 +1211,60 @@ RETURNING slug
 """
 
 
+def retype_list_columns(schema: dict, header: list[str], data: list[list[str]]):
+    """A dropdown whose sheet cells are lists of names ("Sakshi, Shami")
+    becomes a multi-select of single names, so each person is counted and
+    filtered on their own. Its rows are all rewritten by the update."""
+    import copy
+    norm = lambda v: re.sub(r"\s+", " ", (v or "").strip().lower())  # noqa: E731
+    by_name = {norm(p["name"]): p for p in schema["properties"]}
+    out = copy.deepcopy(schema)
+    out_by_id = {p["id"]: p for p in out["properties"]}
+    cols = []
+    for i, h in enumerate(header):
+        prop = by_name.get(norm(h))
+        if not prop or prop["type"] not in ("select", "multi_select"):
+            continue
+        vals = [(r[i] if i < len(r) else "") for r in data]
+        if not D.is_list_column(h, vals):
+            continue
+        cols.append(i)
+        if prop["type"] == "select":
+            target = out_by_id[prop["id"]]
+            target["type"] = "multi_select"
+            target["options"] = []
+            for v in vals:
+                for part in D.split_list(v):
+                    if part.lower() not in {o["name"].lower() for o in target["options"]}:
+                        target["options"].append({"id": D.new_id("o"), "name": part[:D.MAX_NAME],
+                                                  "color": D.COLORS[(len(target["options"]) + 4) % len(D.COLORS)]})
+    retyped = {p["id"] for p in out["properties"]
+               if p["type"] == "multi_select" and next(
+                   (q for q in schema["properties"] if q["id"] == p["id"]), {}).get("type") == "select"}
+    if retyped:
+        def strip(f):
+            if not isinstance(f, dict) or not isinstance(f.get("rules"), list):
+                return f
+            rules = [strip(r) for r in f["rules"] if not (isinstance(r, dict) and r.get("prop") in retyped)]
+            rules = [r for r in rules if r and (not isinstance(r, dict) or "rules" not in r or r["rules"])]
+            return {**f, "rules": rules} if rules else None
+        views = []
+        for v in out.get("views", []):
+            if v.get("group_by") in retyped:
+                continue      # a board cannot group by a list of people
+            v = dict(v)
+            if v.get("filter"):
+                v["filter"] = strip(v["filter"])
+            if v.get("date_prop") in retyped:
+                v.pop("date_prop", None)
+            views.append(v)
+        if views:
+            out["views"] = views
+            if out.get("default_view") not in {v["id"] for v in views}:
+                out["default_view"] = views[0]["id"]
+    return out, _list_cells(data, cols)
+
+
 def plan_sync(schema: dict, header: list[str], data: list[list[str]]) -> list[dict]:
     """The import mapping that lays a sheet over an existing database: a
     column goes to the property of the same name; a new column becomes a new
@@ -1285,8 +1349,9 @@ async def sync_from_sheet(db_id: DbId, body: SyncBody, request: Request, role: s
             if not header or not data:
                 raise HTTPException(422, f"The “{tab[0][:60]}” tab has no header row and rows under it")
             try:
-                mapping = plan_sync(schema, header, data)
-                new_schema, plan = D.plan_import(schema, header, mapping)
+                retyped, data = retype_list_columns(schema, header, data)
+                mapping = plan_sync(retyped, header, data)
+                new_schema, plan = D.plan_import(retyped, header, mapping)
                 rows = D.import_rows(new_schema, data, plan)
                 new_schema = D.normalize_schema(new_schema)
             except D.SchemaError as exc:

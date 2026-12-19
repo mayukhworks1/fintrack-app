@@ -5,7 +5,7 @@ import BoardView from './BoardView'
 import GalleryView from './GalleryView'
 import CalendarView from './CalendarView'
 import { PropDisplay } from './PropertyValue'
-import DbInsights from './DbInsights'
+import DbInsights, { isPeopleProp } from './DbInsights'
 import { FilterMenu, SortMenu, PropertiesMenu, newRule } from './ViewMenus'
 import { cleanFilter, valueText, viewRows, visibleProps } from './dbModel'
 import { API_BASE_URL } from '../../services/api'
@@ -100,15 +100,26 @@ export default function PublicDatabase({ page }) {
     }
     updateView({ widths })
   }
-  const pickFilter = (prop, optionId) => {
-    const rule = { prop: prop.id, cmp: prop.type === 'multi_select' ? 'contains' : 'eq', value: optionId }
-    const rules = (cleanFilter(view.filter, schema)?.rules || []).filter(r => r.prop !== prop.id)
+  // A bar in Insights: the rows with that value, or every row a person is in
+  // (any option naming them), in place of an earlier pick on that column.
+  const pickFilter = (prop, optionIds) => {
+    const ids = [...new Set(Array.isArray(optionIds) ? optionIds : [optionIds])]
+    const cmp = prop.type === 'multi_select' ? 'contains' : 'eq'
+    const rule = ids.length === 1 ? { prop: prop.id, cmp, value: ids[0] }
+      : { op: 'or', rules: ids.map(id => ({ prop: prop.id, cmp, value: id })) }
+    const touches = (r) => r.prop === prop.id || (Array.isArray(r.rules) && r.rules.some(x => x.prop === prop.id))
+    const rules = (cleanFilter(view.filter, schema)?.rules || []).filter(r => !touches(r))
     updateView({ filter: { op: 'and', rules: [...rules, rule] } })
     setLimit(STEP)
   }
   const filterCount = cleanFilter(view.filter, schema)?.rules.length || 0
   const changed = Boolean(own[base.id] && Object.keys(own[base.id]).length) || search.trim()
   const cols = visibleProps(schema, view)
+  // Frozen columns: the visitor's choice, else the title and any people
+  // column (Dependency, Owner…), so who is involved stays in view.
+  const pinned = Array.isArray(view.pinned) ? view.pinned
+    : [schema.properties.find(p => p.type === 'title')?.id, ...schema.properties.filter(isPeopleProp).map(p => p.id)].filter(Boolean)
+  const togglePin = (id) => updateView({ pinned: pinned.includes(id) ? pinned.filter(x => x !== id) : [...pinned, id] })
 
   const exportCsv = () => {
     const esc = (v) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
@@ -185,7 +196,7 @@ export default function PublicDatabase({ page }) {
       </div>
       {insights && <DbInsights schema={schema} rows={shown} total={rows.length} onPick={pickFilter} />}
       <div role="tabpanel" aria-label={view.name} className={lines ? `fdb-lines-${lines}` : undefined}>
-        {view.type === 'table' && <TableView {...common} arrange onUpdateView={updateView} />}
+        {view.type === 'table' && <TableView {...common} arrange onUpdateView={updateView} pinned={pinned} onTogglePin={togglePin} />}
         {view.type === 'board' && <BoardView {...common} onMove={noop} />}
         {view.type === 'gallery' && <GalleryView {...common} />}
         {view.type === 'calendar' && <CalendarView {...common} onReschedule={noop} />}

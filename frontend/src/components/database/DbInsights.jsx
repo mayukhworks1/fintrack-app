@@ -19,6 +19,20 @@ const CSS = `
 .fdb-ins-bar .t i{display:block;height:100%;border-radius:99px}
 `
 
+const SPLIT = /\s*(?:,|;|&|\band\b)\s*/i
+const PEOPLE = /depend|owner|people|person|assign|member|responsible|\bwho\b/i
+export const splitNames = (name) => String(name || '').split(SPLIT).map(x => x.trim()).filter(Boolean)
+/** A dropdown of people, where one option may name several ("Sakshi, Shami"). */
+const nameLike = (x) => x.split(/\s+/).length <= 2 && x.length <= 24 && /^[A-Z]/.test(x)
+export const isPeopleProp = (p) => {
+  if (p.type !== 'select' && p.type !== 'multi_select') return false
+  if (PEOPLE.test(p.name)) return true
+  // Otherwise only when several options are lists of short names
+  // ("Sakshi, Shami"), not phrases ("Live; case studies in rework").
+  const lists = (p.options || []).map(o => splitNames(o.name)).filter(parts => parts.length > 1)
+  return lists.length >= 2 && lists.every(parts => parts.every(nameLike))
+}
+
 const BAR = { gray: '#94a3b8', brown: '#a16207', orange: '#ea580c', yellow: '#ca8a04', green: '#16a34a', blue: '#2563eb', purple: '#7c3aed', pink: '#db2777', red: '#dc2626' }
 
 export default function DbInsights({ schema, rows, total, onPick }) {
@@ -26,19 +40,40 @@ export default function DbInsights({ schema, rows, total, onPick }) {
     const out = []
     for (const p of schema.properties) {
       if (p.type === 'select' || p.type === 'multi_select') {
-        const counts = new Map()
+        // People are counted one by one: "Sakshi, Shami" counts for both.
+        const people = isPeopleProp(p)
+        const counts = new Map()   // label -> { n, ids:Set, color }
         let blank = 0
         for (const r of rows) {
           const v = rawValue(r, p)
           const ids = p.type === 'select' ? (v ? [v] : []) : (Array.isArray(v) ? v : [])
-          if (!ids.length) blank++
-          for (const id of ids) counts.set(id, (counts.get(id) || 0) + 1)
+          const labels = new Map()
+          for (const id of ids) {
+            const opt = optionOf(p, id)
+            if (!opt) continue
+            for (const name of people ? splitNames(opt.name) : [opt.name]) {
+              const key = name.toLowerCase()
+              if (!labels.has(key)) labels.set(key, { name, id, color: opt.color })
+            }
+          }
+          if (!labels.size) blank++
+          for (const [key, l] of labels) {
+            const c = counts.get(key) || { name: l.name, n: 0, ids: new Set(), color: l.color }
+            c.n++
+            counts.set(key, c)
+          }
         }
-        const items = [...counts.entries()]
-          .map(([id, n]) => ({ id, n, opt: optionOf(p, id) }))
-          .filter(x => x.opt)
-          .sort((a, b) => b.n - a.n)
-        if (items.length) out.push({ kind: 'split', prop: p, items: items.slice(0, 8), more: Math.max(0, items.length - 8), blank })
+        // Every option that names the person, so a click finds all their rows.
+        if (people) {
+          for (const o of p.options || []) {
+            for (const name of splitNames(o.name)) counts.get(name.toLowerCase())?.ids.add(o.id)
+          }
+        } else {
+          for (const o of p.options || []) counts.get(o.name.toLowerCase())?.ids.add(o.id)
+        }
+        const items = [...counts.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name))
+        const cap = people ? 16 : 8
+        if (items.length) out.push({ kind: 'split', prop: p, people, items: items.slice(0, cap), more: Math.max(0, items.length - cap), blank })
       } else if (p.type === 'number') {
         const vals = rows.map(r => rawValue(r, p)).filter(v => typeof v === 'number' && Number.isFinite(v))
         if (vals.length) out.push({ kind: 'num', prop: p, sum: aggregate(rows, p, 'sum'), avg: aggregate(rows, p, 'avg'), n: vals.length })
@@ -68,13 +103,13 @@ export default function DbInsights({ schema, rows, total, onPick }) {
             const max = Math.max(...c.items.map(x => x.n), 1)
             return (
               <div key={c.prop.id} className="fdb-ins-card">
-                <h4>By {c.prop.name}</h4>
+                <h4>{c.people ? `Per person · ${c.prop.name}` : `By ${c.prop.name}`}</h4>
                 {c.items.map(x => (
-                  <button key={x.id} type="button" className="fdb-ins-bar" onClick={() => onPick?.(c.prop, x.id)}
-                    title={`Show only ${c.prop.name}: ${x.opt.name}`}>
-                    <span className="l">{x.opt.name}</span>
+                  <button key={x.name} type="button" className="fdb-ins-bar" onClick={() => onPick?.(c.prop, [...x.ids], x.name)}
+                    title={c.people ? `Show every row ${x.name} is in` : `Show only ${c.prop.name}: ${x.name}`}>
+                    <span className="l">{x.name}</span>
                     <span className="n">{x.n} · {Math.round((x.n / Math.max(rows.length, 1)) * 100)}%</span>
-                    <span className="t" aria-hidden="true"><i style={{ width: `${(x.n / max) * 100}%`, background: BAR[x.opt.color] || BAR.blue }} /></span>
+                    <span className="t" aria-hidden="true"><i style={{ width: `${(x.n / max) * 100}%`, background: BAR[x.color] || BAR.blue }} /></span>
                   </button>
                 ))}
                 {(c.more > 0 || c.blank > 0) && (
