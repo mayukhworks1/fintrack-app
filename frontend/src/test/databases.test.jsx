@@ -444,4 +444,25 @@ describe('PublicDatabase', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Board' }))
     expect(screen.getByRole('list', { name: 'Board by Status' })).toBeInTheDocument()
   })
+
+  it('lets a visitor see insights, filter from a bar, sort by a heading and keeps the layout', async () => {
+    localStorage.clear()
+    const PublicDatabase = (await import('../components/database/PublicDatabase')).default
+    const page = { id: 'pg1', content_type: 'database', metadata: { database: SCHEMA }, database_rows: ROWS }
+    const { unmount } = render(<PublicDatabase page={page} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Insights' }))
+    const ins = screen.getByRole('region', { name: 'Insights' })
+    const bar = within(ins).getAllByRole('button').find(b => /Show only Status/.test(b.title))
+    fireEvent.click(bar)
+    expect(screen.getAllByText(/of 3 rows/).length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: /^Filter · 1/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('Sort by Task'))
+    expect(screen.getByRole('button', { name: /^Sort · 1/ })).toBeInTheDocument()
+    unmount()
+    render(<PublicDatabase page={page} />)   // remembered in this browser
+    expect(screen.getByRole('region', { name: 'Insights' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Filter · 1/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
+    expect(screen.getAllByText('3 rows').length).toBeGreaterThan(0)
+  })
 })

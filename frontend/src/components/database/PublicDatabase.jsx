@@ -5,6 +5,7 @@ import BoardView from './BoardView'
 import GalleryView from './GalleryView'
 import CalendarView from './CalendarView'
 import { PropDisplay } from './PropertyValue'
+import DbInsights from './DbInsights'
 import { FilterMenu, SortMenu, PropertiesMenu, newRule } from './ViewMenus'
 import { cleanFilter, valueText, viewRows, visibleProps } from './dbModel'
 import { API_BASE_URL } from '../../services/api'
@@ -15,7 +16,10 @@ const noop = () => {}
 const STEP = 100
 
 const PUBLIC_CSS = `
-.fdb-public .fdb-compact .fdb-cell{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.fdb-public .fdb-lines-3 .fdb-cell,.fdb-public .fdb-lines-6 .fdb-cell,.fdb-public .fdb-lines-1 .fdb-cell{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;min-height:0;padding-bottom:0;margin-bottom:6px}
+.fdb-public .fdb-lines-1 .fdb-cell{-webkit-line-clamp:1}
+.fdb-public .fdb-lines-3 .fdb-cell{-webkit-line-clamp:3}
+.fdb-public .fdb-lines-6 .fdb-cell{-webkit-line-clamp:6}
 .fdb-public .fdb-peek-back{position:fixed;inset:0;background:rgba(10,12,20,.45);z-index:60;display:flex;justify-content:flex-end}
 .fdb-public .fdb-peek{width:min(560px,100%);height:100%;overflow:auto;background:var(--db-bg,var(--pv-card,#fff));color:var(--db-text);
   border-left:1px solid var(--db-line);padding:20px 22px calc(24px + env(safe-area-inset-bottom));box-shadow:-12px 0 40px rgba(0,0,0,.25)}
@@ -39,11 +43,21 @@ export default function PublicDatabase({ page }) {
   const rows = page?.database_rows || []
   const [viewId, setViewId] = useState(schema?.default_view)
   const [limit, setLimit] = useState(STEP)
-  const [own, setOwn] = useState({})          // per view: the visitor's filter, sort, columns
+  // The visitor's own layout (filter, sort, columns, widths, row height,
+  // insights), remembered in this browser for this page only.
+  const storeKey = `fdb_public_${page?.id || page?.slug || ''}`
+  const saved = useMemo(() => {
+    try { return JSON.parse(localStorage.getItem(storeKey) || '{}') || {} } catch { return {} }
+  }, [storeKey])
+  const [own, setOwn] = useState(() => (saved.own && typeof saved.own === 'object' ? saved.own : {}))
   const [search, setSearch] = useState('')
   const [menu, setMenu] = useState(null)
-  const [compact, setCompact] = useState(true)
+  const [lines, setLines] = useState(() => ([1, 3, 6, 0].includes(saved.lines) ? saved.lines : 3))
+  const [insights, setInsights] = useState(() => saved.insights === true)
   const [peek, setPeek] = useState(null)
+  useEffect(() => {
+    try { localStorage.setItem(storeKey, JSON.stringify({ own, lines, insights })) } catch { /* storage off */ }
+  }, [storeKey, own, lines, insights])
   const base = schema?.views?.find(v => v.id === viewId) || schema?.views?.[0]
   const view = base ? { ...base, ...(own[base.id] || {}) } : null
   const updateView = (patch) => setOwn(o => ({ ...o, [base.id]: { ...(o[base.id] || {}), ...patch } }))
@@ -72,6 +86,25 @@ export default function PublicDatabase({ page }) {
   const common = {
     schema, view, rows: paged, total: shown.length, readOnly: true, rowHref, onUpdateView: noop, onAddRow: noop,
     apiBase: API_BASE_URL, onOpenRow: setPeek,
+  }
+  // Auto-fit: each column as wide as its longest value needs, within reason.
+  const fitColumns = () => {
+    const widths = {}
+    for (const p of cols) {
+      let longest = p.name.length + 4
+      for (const r of shown.slice(0, 300)) {
+        const t = p.type === 'title' ? (r.title || '') : valueText(r, p)
+        longest = Math.max(longest, Math.min(t.length, 60))
+      }
+      widths[p.id] = Math.round(Math.max(110, Math.min(460, longest * 7.2 + 28)))
+    }
+    updateView({ widths })
+  }
+  const pickFilter = (prop, optionId) => {
+    const rule = { prop: prop.id, cmp: prop.type === 'multi_select' ? 'contains' : 'eq', value: optionId }
+    const rules = (cleanFilter(view.filter, schema)?.rules || []).filter(r => r.prop !== prop.id)
+    updateView({ filter: { op: 'and', rules: [...rules, rule] } })
+    setLimit(STEP)
   }
   const filterCount = cleanFilter(view.filter, schema)?.rules.length || 0
   const changed = Boolean(own[base.id] && Object.keys(own[base.id]).length) || search.trim()
@@ -129,18 +162,30 @@ export default function PublicDatabase({ page }) {
             </span>
           )}
           {view.type === 'table' && (
-            <button type="button" className={`fdb-btn${compact ? '' : ' on'}`} aria-pressed={!compact}
-              title={compact ? 'Show every line of long text' : 'Show three lines per cell'}
-              onClick={() => setCompact(c => !c)}>{compact ? 'Full text' : 'Compact'}</button>
+            <>
+              <label className="fdb-count-line" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                Rows
+                <select className="fdb-select" aria-label="Row height" value={lines} onChange={e => setLines(Number(e.target.value))}
+                  style={{ width: 'auto', minHeight: 30, padding: '2px 6px' }}>
+                  <option value={1}>Single line</option>
+                  <option value={3}>Compact</option>
+                  <option value={6}>Tall</option>
+                  <option value={0}>Full text</option>
+                </select>
+              </label>
+              <button type="button" className="fdb-btn" onClick={fitColumns} title="Size every column to its content">Fit columns</button>
+            </>
           )}
+          <button type="button" className={`fdb-btn${insights ? ' on' : ''}`} aria-pressed={insights} onClick={() => setInsights(v => !v)}>Insights</button>
           <button type="button" className="fdb-btn" onClick={exportCsv} title="Download the rows shown as CSV">⇩ CSV</button>
           {changed && (
             <button type="button" className="fdb-btn" onClick={() => { setOwn(o => ({ ...o, [base.id]: {} })); setSearch('') }}>Reset</button>
           )}
         </div>
       </div>
-      <div role="tabpanel" aria-label={view.name} className={compact ? 'fdb-compact' : undefined}>
-        {view.type === 'table' && <TableView {...common} />}
+      {insights && <DbInsights schema={schema} rows={shown} total={rows.length} onPick={pickFilter} />}
+      <div role="tabpanel" aria-label={view.name} className={lines ? `fdb-lines-${lines}` : undefined}>
+        {view.type === 'table' && <TableView {...common} arrange onUpdateView={updateView} />}
         {view.type === 'board' && <BoardView {...common} onMove={noop} />}
         {view.type === 'gallery' && <GalleryView {...common} />}
         {view.type === 'calendar' && <CalendarView {...common} onReschedule={noop} />}

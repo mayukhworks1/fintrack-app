@@ -57,7 +57,7 @@ const TableRow = memo(function TableRow({ row, cols, readOnly, selectable, selec
   )
 })
 
-function HeaderCell({ prop, view, width, readOnly, onResize, onResizeEnd, menuProps, dragProps }) {
+function HeaderCell({ prop, view, width, readOnly, arrange, onCycleSort, onResize, onResizeEnd, menuProps, dragProps }) {
   const [open, setOpen] = useState(false)
   const startRef = useRef(null)
   const meta = typeMeta(prop.type)
@@ -67,13 +67,26 @@ function HeaderCell({ prop, view, width, readOnly, onResize, onResizeEnd, menuPr
       return s ? (s.dir === 'asc' ? 'ascending' : 'descending') : undefined
     })()} {...dragProps}>
       <div style={{ position: 'relative' }}>
-        <button type="button" className="fdb-th" disabled={readOnly} aria-haspopup={readOnly ? undefined : 'dialog'}
-          aria-expanded={open} onClick={() => setOpen(o => !o)} style={{ cursor: readOnly ? 'default' : 'pointer' }}>
-          <span aria-hidden="true" style={{ color: 'var(--db-mute)', fontSize: 12 }}>{meta.glyph}</span>
-          <span className="n">{prop.name}</span>
-        </button>
+        {readOnly && arrange ? (
+          // A visitor sorts by clicking a heading: ascending, descending, off.
+          <button type="button" className="fdb-th" onClick={() => onCycleSort?.(prop.id)}
+            title={`Sort by ${prop.name}`} style={{ cursor: 'pointer' }}>
+            <span aria-hidden="true" style={{ color: 'var(--db-mute)', fontSize: 12 }}>{meta.glyph}</span>
+            <span className="n">{prop.name}</span>
+            {(() => {
+              const sd = (view.sort || []).find(x => x.prop === prop.id)
+              return sd ? <span aria-hidden="true" style={{ marginLeft: 'auto', color: 'var(--db-accent)' }}>{sd.dir === 'asc' ? '↑' : '↓'}</span> : null
+            })()}
+          </button>
+        ) : (
+          <button type="button" className="fdb-th" disabled={readOnly} aria-haspopup={readOnly ? undefined : 'dialog'}
+            aria-expanded={open} onClick={() => setOpen(o => !o)} style={{ cursor: readOnly ? 'default' : 'pointer' }}>
+            <span aria-hidden="true" style={{ color: 'var(--db-mute)', fontSize: 12 }}>{meta.glyph}</span>
+            <span className="n">{prop.name}</span>
+          </button>
+        )}
         {open && !readOnly && <PropertyMenu prop={prop} {...menuProps} onClose={() => setOpen(false)} />}
-        {!readOnly && (
+        {(!readOnly || arrange) && (
           <span className="fdb-resize" role="separator" aria-orientation="vertical" aria-label={`Resize ${prop.name}`}
             tabIndex={0}
             onKeyDown={e => {
@@ -134,6 +147,7 @@ export default function TableView({
   schema, view, rows, total = rows.length, readOnly, people,
   onUpdateView, onUpdateProp, onDeleteProp, onAddProp, onRowChange, onAddRow, onOpenRow,
   onCreateOption, onDeleteRows, onLoadMore, onSortBy, onFilterBy, rowHref,
+  arrange = false,   // read-only, but the viewer may resize, reorder, sort and total for themselves
 }) {
   const props = useMemo(() => visibleProps(schema, view), [schema, view])
   const narrow = useMediaQuery('(max-width: 640px)')
@@ -202,11 +216,15 @@ export default function TableView({
                 </th>
               )}
               {props.map(p => (
-                <HeaderCell key={p.id} prop={p} view={view} readOnly={readOnly}
+                <HeaderCell key={p.id} prop={p} view={view} readOnly={readOnly} arrange={arrange}
+                  onCycleSort={id => {
+                    const cur = (view.sort || []).find(x => x.prop === id)
+                    onUpdateView({ sort: !cur ? [{ prop: id, dir: 'asc' }] : cur.dir === 'asc' ? [{ prop: id, dir: 'desc' }] : [] })
+                  }}
                   width={liveW[p.id] || widthOf(view, p, narrow)}
                   onResize={w => setLiveW(m => ({ ...m, [p.id]: w }))}
                   onResizeEnd={w => { setLiveW(m => { const n = { ...m }; delete n[p.id]; return n }); onUpdateView({ widths: { ...(view.widths || {}), [p.id]: Math.round(w) } }) }}
-                  dragProps={readOnly ? {} : {
+                  dragProps={readOnly && !arrange ? {} : {
                     draggable: true,
                     onDragStart: e => { setDragCol(p.id); e.dataTransfer?.setData?.('text/plain', p.id) },
                     onDragOver: e => { if (dragCol) e.preventDefault() },
@@ -242,7 +260,7 @@ export default function TableView({
           <tfoot className="fdb-foot">
             <tr>
               {selectable && <td />}
-              {props.map((p, i) => <FooterCell key={p.id} prop={p} rows={rows} view={view} readOnly={readOnly} onUpdateView={onUpdateView} isFirst={i === 0} total={total} />)}
+              {props.map((p, i) => <FooterCell key={p.id} prop={p} rows={rows} view={view} readOnly={readOnly && !arrange} onUpdateView={onUpdateView} isFirst={i === 0} total={total} />)}
               {!readOnly && <td />}
             </tr>
           </tfoot>
