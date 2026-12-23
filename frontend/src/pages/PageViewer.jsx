@@ -494,15 +494,15 @@ function ViewerShell({ title, publishedAt, description, isHtml, contentType, con
         {/* Main content */}
         <div style={{ flex:1, minWidth:0 }}>
           {title && (
-            <header style={{ marginBottom: 36 }}>
+            <header style={{ marginBottom: 40 }}>
               {above}
-              <h1 style={{ margin: 0, fontSize: 'clamp(24px,5vw,40px)', fontWeight: 900, lineHeight: 1.15, color: 'var(--pv-ink)', letterSpacing: '-0.03em' }}>{title}</h1>
-              <div style={{ display:'flex', gap:16, marginTop:12, flexWrap:'wrap', alignItems:'center' }}>
-                {publishedAt && <span style={{ fontSize: 13, color: 'var(--pv-mute)' }}>Published {new Date(publishedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</span>}
-                {(contentType==='markdown' || isDoc) && wordCount>0 && <span style={{ fontSize:13, color:'var(--pv-mute)' }}>{readMins} min read · {wordCount.toLocaleString()} words</span>}
+              <h1 style={{ margin: 0, fontSize: 'clamp(26px,4.5vw,38px)', fontWeight: 680, lineHeight: 1.18, color: 'var(--pv-ink)', letterSpacing: '-0.02em' }}>{title}</h1>
+              <div style={{ display:'flex', gap:'6px 14px', marginTop:10, flexWrap:'wrap', alignItems:'center', fontSize:13.5, color:'var(--pv-mute)' }}>
+                {publishedAt && <span>{new Date(publishedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</span>}
+                {(contentType==='markdown' || isDoc) && wordCount>0 && <><span aria-hidden="true">·</span><span>{readMins} min read</span></>}
               </div>
-              {description && <p style={{ marginTop: 14, fontSize: 16, color: 'var(--pv-mute)', lineHeight: 1.7 }}>{description}</p>}
-              <hr style={{ marginTop: 28, border: 'none', borderTop: '1px solid var(--pv-line)' }} />
+              {description && <p style={{ marginTop: 12, fontSize: 17, color: 'var(--pv-mute)', lineHeight: 1.6 }}>{description}</p>}
+              <hr style={{ marginTop: 26, marginBottom: 0, border: 'none', borderTop: '1px solid var(--pv-line)' }} />
             </header>
           )}
           {inlineTOC && <TableOfContents items={toc} inline />}

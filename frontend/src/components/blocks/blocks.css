@@ -404,3 +404,55 @@ html.dark .ft-pop { box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(2
 .ft-blocks .ft-prose > blockquote, .ft-blocks .ft-prose > .ft-code {
   content-visibility: auto; contain-intrinsic-size: auto 1.6em;
 }
+
+/* ── Published reading view: a clean, editorial document ─────────────────
+   Scoped to public pages only (the editor keeps its compact spacing). More
+   measured type, real paragraph spacing, and calmer headings. */
+.ft-blocks.is-public.is-readonly .ft-prose {
+  font-size: 17.5px;
+  line-height: 1.75;
+  letter-spacing: -0.003em;
+  color: color-mix(in srgb, var(--blk-ink) 92%, var(--blk-mute));
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+/* Paragraphs and blocks breathe. */
+.ft-blocks.is-public.is-readonly .ft-prose > * + * { margin-top: 1.05em; }
+.ft-blocks.is-public.is-readonly .ft-prose p { padding: 0; min-height: 0; }
+.ft-blocks.is-public.is-readonly .ft-prose > :first-child { margin-top: 0; }
+/* Headings: calmer weight, generous space above, close to the text below. */
+.ft-blocks.is-public.is-readonly .ft-prose h1,
+.ft-blocks.is-public.is-readonly .ft-prose h2,
+.ft-blocks.is-public.is-readonly .ft-prose h3 {
+  font-weight: 650; letter-spacing: -0.018em; line-height: 1.25; padding: 0;
+  color: var(--blk-ink);
+}
+.ft-blocks.is-public.is-readonly .ft-prose h1 { font-size: 1.72em; margin-top: 1.7em; margin-bottom: 0.1em; }
+.ft-blocks.is-public.is-readonly .ft-prose h2 { font-size: 1.4em;  margin-top: 1.6em; margin-bottom: 0.1em; }
+.ft-blocks.is-public.is-readonly .ft-prose h3 { font-size: 1.16em; margin-top: 1.3em; margin-bottom: 0.1em; }
+.ft-blocks.is-public.is-readonly .ft-prose h1 + *,
+.ft-blocks.is-public.is-readonly .ft-prose h2 + *,
+.ft-blocks.is-public.is-readonly .ft-prose h3 + * { margin-top: 0.35em; }
+/* Lists sit closer to their items; a touch more room around the block. */
+.ft-blocks.is-public.is-readonly .ft-prose ul,
+.ft-blocks.is-public.is-readonly .ft-prose ol { padding-left: 1.5em; }
+.ft-blocks.is-public.is-readonly .ft-prose li { margin-top: 0.35em; padding-left: 0.15em; }
+.ft-blocks.is-public.is-readonly .ft-prose li > p { padding: 0; }
+.ft-blocks.is-public.is-readonly .ft-prose li::marker { color: var(--blk-mute); }
+.ft-blocks.is-public.is-readonly .ft-prose strong { font-weight: 640; color: var(--blk-ink); }
+/* Links: a subtle underline that firms up on hover, like a good reader. */
+.ft-blocks.is-public.is-readonly .ft-prose a {
+  text-decoration-color: color-mix(in srgb, var(--blk-accent) 55%, transparent);
+  text-underline-offset: 3px; text-decoration-thickness: 1.5px;
+}
+/* Block quotes and dividers read as editorial marks. */
+.ft-blocks.is-public.is-readonly .ft-prose blockquote {
+  border-left: 3px solid color-mix(in srgb, var(--blk-accent) 45%, var(--blk-line));
+  padding-left: 1em; color: var(--blk-mute); font-style: normal;
+}
+.ft-blocks.is-public.is-readonly .ft-prose hr { margin: 2em 0; border: none; border-top: 1px solid var(--blk-line); }
+@media (max-width: 640px) {
+  .ft-blocks.is-public.is-readonly .ft-prose { font-size: 17px; line-height: 1.72; }
+  .ft-blocks.is-public.is-readonly .ft-prose h1 { font-size: 1.5em; }
+  .ft-blocks.is-public.is-readonly .ft-prose h2 { font-size: 1.3em; }
+}
