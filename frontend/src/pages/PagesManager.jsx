@@ -648,7 +648,8 @@ function AnalyticsDrawer({ page, onClose }) {
           </div>
         )}
 
-        <div style={{ flex:1, padding:isMobile?'12px 16px':'16px 24px', overflow:'auto' }}>
+        <div style={{ flex:1, overflow:'auto', padding:isMobile?'12px 16px':'16px 24px',
+          paddingBottom:isMobile?'calc(130px + env(safe-area-inset-bottom))':'16px' }}>
           <PageInsights pageId={page.id} reloadKey={insightsKey} isMobile={isMobile} />
           {loading ? (
             <SkeletonList rows={6} label="Loading views" />
