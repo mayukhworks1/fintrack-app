@@ -19,6 +19,8 @@ export function makeSessionKey() {
 
 export function startEngagement(slug, sessionKey) {
   if (typeof window === 'undefined' || !slug || !sessionKey) return () => {}
+  // Never touch the network under the test runner.
+  try { if (import.meta.env?.VITEST || import.meta.env?.MODE === 'test') return () => {} } catch { /* no import.meta */ }
   const start = Date.now()
   let activeMs = 0
   let lastTick = Date.now()
