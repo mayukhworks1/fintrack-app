@@ -4,6 +4,7 @@ import { api, API_BASE_URL } from '../services/api'
 import { escapeAttr, safeUrl } from '../utils/sanitize'
 import { usePageMeta } from '../hooks/usePageMeta'
 import { useMediaQuery } from '../hooks/useMediaQuery'
+import { makeSessionKey, startEngagement } from './engagementTracker'
 import { pageRenderUrl, PAGE_SANDBOX } from '../utils/pageHtml'
 import { docHeadings, docWordCount, docExcerpt } from '../components/blocks/docText'
 import ArtifactFrame from '../components/artifacts/ArtifactFrame'
@@ -545,6 +546,7 @@ export default function PageViewer() {
   const [pwError, setPwError] = useState('')
   const [pwLoading, setPwLoading] = useState(false)
   const viewLogged = useRef(false)
+  const engagementStop = useRef(null)
 
   const pwKey = `fp_pw_${slug}`
   const getSavedPw = () => { try { return sessionStorage.getItem(pwKey) } catch { return null } }
@@ -560,6 +562,7 @@ export default function PageViewer() {
     let tries = 0
     setState('loading'); setPage(null)
     viewLogged.current = false  // a sub-page link reuses this component
+    engagementStop.current?.(); engagementStop.current = null
     const unavailable = () => {
       if (cancelled) return
       if (tries < AUTO_RETRIES) { timer = setTimeout(load, 1500 * 2 ** tries); tries += 1; return }
@@ -631,8 +634,10 @@ export default function PageViewer() {
     const nav = navigator
     const conn = nav.connection || nav.mozConnection || nav.webkitConnection
     const params = new URLSearchParams(window.location.search)
+    const sessionKey = makeSessionKey()
     const payload = {
       referer:            document.referrer || '',
+      session_key:        sessionKey,
       screen_width:       window.screen.width,
       screen_height:      window.screen.height,
       viewport_width:     window.innerWidth,
@@ -677,7 +682,12 @@ export default function PageViewer() {
     } else {
       send({})
     }
+    // Quietly measure how the page is read (time, scroll, copy/print) and
+    // report it against this same view. Only the page owner sees it.
+    engagementStop.current = startEngagement(slug, sessionKey)
   }, [state, slug])
+
+  useEffect(() => () => { engagementStop.current?.() }, [])
 
   const handlePasswordSubmit = (password) => {
     setPwError(''); setPwLoading(true)

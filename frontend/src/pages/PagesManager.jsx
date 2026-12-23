@@ -255,10 +255,20 @@ function flagEmoji(code) {
 }
 
 // ---------------------------------------------------------------------------
+// Engagement: a human time like "4m 12s", and a short read of an engagement blob.
+function fmtDur(ms) {
+  if (ms == null || !Number.isFinite(+ms)) return null
+  const s = Math.round(+ms / 1000)
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`
+}
+
 // Export analytics CSV
 // ---------------------------------------------------------------------------
 function exportAnalyticsCSV(items, pageTitle) {
-  const headers = ['Time','IP','LocationSource','GPS_Lat','GPS_Lon','GPS_Accuracy_m','GPS_City','GPS_Country','Country','CountryCode','Region','City','ZIP','Lat','Lon','ISP','Org','AS','Platform','TouchScreen','Screen','Viewport','PixelRatio','ColorDepth','Language','Timezone','Browser','ConnectionType','Downlink','Referer','PageURL','UTM_Source','UTM_Medium','UTM_Campaign']
+  const headers = ['Time','IP','LocationSource','GPS_Lat','GPS_Lon','GPS_Accuracy_m','GPS_City','GPS_Country','Country','CountryCode','Region','City','ZIP','Lat','Lon','ISP','Org','AS','Platform','TouchScreen','Screen','Viewport','PixelRatio','ColorDepth','Language','Timezone','Browser','ConnectionType','Downlink','Referer','PageURL','UTM_Source','UTM_Medium','UTM_Campaign','TimeOnPage_s','TotalOpen_s','ScrollDepth_pct','ReachedEnd','CopyAttempts','CopiedChars','CopiedText','PrintAttempts','TabSwitches','LastSeen']
   const fmtB = (ua) => {
     if (!ua) return ''
     const m = /iPhone|iPad/i.test(ua)?'iPhone/iPad':/Android/i.test(ua)?'Android':''
@@ -269,8 +279,9 @@ function exportAnalyticsCSV(items, pageTitle) {
   // neutralises formula-looking text as well as quoting.
   const esc = csvCell
   const rows = items.map(v => {
-    const geo=v.metadata?.geo||{}; const cli=v.metadata?.client||{}; const gps=v.metadata?.gps||{}; const loc=v.metadata?.location||{}
-    return [v.viewed_at?new Date(v.viewed_at).toISOString():'',v.viewer_ip,loc.source||(gps.lat?'gps':'ip'),gps.lat,gps.lon,gps.accuracy,gps.city,gps.country,v.country,geo.country_code,geo.region||v.region,v.city,geo.zip,geo.lat,geo.lon,v.isp,geo.org,geo.as,cli.platform,cli.touch_support!=null?(cli.touch_support?'Yes':'No'):'',cli.screen_width?`${cli.screen_width}x${cli.screen_height}`:'',cli.viewport_width?`${cli.viewport_width}x${cli.viewport_height}`:'',cli.pixel_ratio,cli.color_depth,cli.language,cli.timezone||geo.timezone,fmtB(v.user_agent),cli.connection_type,cli.connection_downlink,v.referer,cli.page_url,cli.utm_source,cli.utm_medium,cli.utm_campaign].map(esc).join(',')
+    const geo=v.metadata?.geo||{}; const cli=v.metadata?.client||{}; const gps=v.metadata?.gps||{}; const loc=v.metadata?.location||{}; const e=v.engagement||{}
+    return [v.viewed_at?new Date(v.viewed_at).toISOString():'',v.viewer_ip,loc.source||(gps.lat?'gps':'ip'),gps.lat,gps.lon,gps.accuracy,gps.city,gps.country,v.country,geo.country_code,geo.region||v.region,v.city,geo.zip,geo.lat,geo.lon,v.isp,geo.org,geo.as,cli.platform,cli.touch_support!=null?(cli.touch_support?'Yes':'No'):'',cli.screen_width?`${cli.screen_width}x${cli.screen_height}`:'',cli.viewport_width?`${cli.viewport_width}x${cli.viewport_height}`:'',cli.pixel_ratio,cli.color_depth,cli.language,cli.timezone||geo.timezone,fmtB(v.user_agent),cli.connection_type,cli.connection_downlink,v.referer,cli.page_url,cli.utm_source,cli.utm_medium,cli.utm_campaign,
+      e.active_ms!=null?Math.round(e.active_ms/1000):'',e.total_ms!=null?Math.round(e.total_ms/1000):'',e.max_scroll,e.reached_end!=null?(e.reached_end?'Yes':'No'):'',e.copy_count,e.copy_chars,(e.copy_samples||[]).join(' | '),e.print_count,e.hidden_count,v.last_seen?new Date(v.last_seen).toISOString():''].map(esc).join(',')
   })
   const csv=[headers.join(','),...rows].join('\n')
   downloadBlob(new Blob([csv],{type:'text/csv'}), `analytics-${pageTitle||'page'}-${new Date().toISOString().slice(0,10)}.csv`)
@@ -340,6 +351,12 @@ function PageInsights({ pageId, reloadKey, isMobile }) {
     { k:'Unique visitors', v:d.unique.toLocaleString('en-IN'), sub:'by network address' },
     { k:'Last 7 days', v:d.last7.toLocaleString('en-IN'), sub: d.prev7 || d.last7 ? `${delta >= 0 ? '▲' : '▼'} ${Math.abs(delta)} vs previous 7 days` : 'no views yet' },
     { k:'Top country', v: top ? top.name : '—', sub: top ? `${top.views.toLocaleString('en-IN')} views` : '' },
+    ...(d.engaged ? [
+      { k:'Avg time on page', v: fmtDur(d.avg_active_ms) || '—', sub: d.median_active_ms != null ? `median ${fmtDur(d.median_active_ms)}` : `${d.engaged} measured` },
+      { k:'Read to the end', v: `${Math.round((d.read_to_end / d.engaged) * 100)}%`, sub: `${d.read_to_end} of ${d.engaged} · avg scroll ${d.avg_scroll ?? 0}%` },
+      { k:'Copy attempts', v: (d.copy_total || 0).toLocaleString('en-IN'), sub: `${d.copy_sessions || 0} visit${d.copy_sessions === 1 ? '' : 's'}` },
+      { k:'Print attempts', v: (d.print_sessions || 0).toLocaleString('en-IN'), sub: 'visits that tried to print' },
+    ] : []),
   ]
 
   return (
@@ -391,6 +408,26 @@ function PageInsights({ pageId, reloadKey, isMobile }) {
 // ---------------------------------------------------------------------------
 // Detail grid
 // ---------------------------------------------------------------------------
+// The engagement a reader's browser reported back (time on page, how far they
+// read, copy / print attempts). Only rows with a value are shown.
+function engRows(v) {
+  const e = v.engagement
+  if (!e || typeof e !== 'object') return []
+  const copied = (e.copy_samples || []).join('\n— ')
+  return [
+    {section:'Engagement',label:'Time on page',value:fmtDur(e.active_ms)},
+    {section:'Engagement',label:'Total open',value:fmtDur(e.total_ms)},
+    {section:'Engagement',label:'Scroll depth',value:e.max_scroll!=null?`${e.max_scroll}%`:null},
+    {section:'Engagement',label:'Read to end',value:e.reached_end!=null?(e.reached_end?'Yes':'No'):null},
+    {section:'Engagement',label:'Copy attempts',value:e.copy_count?String(e.copy_count):null},
+    {section:'Engagement',label:'Characters copied',value:e.copy_chars?e.copy_chars.toLocaleString('en-IN'):null},
+    {section:'Engagement',label:'Copied text',value:copied?`— ${copied}`:null},
+    {section:'Engagement',label:'Print attempts',value:e.print_count?String(e.print_count):null},
+    {section:'Engagement',label:'Tab switches',value:e.hidden_count?String(e.hidden_count):null},
+    {section:'Engagement',label:'Last seen',value:v.last_seen?formatIst(v.last_seen):null},
+  ]
+}
+
 function DetailGrid({ geo, cli, v, isMobile }) {
   const gps = v.metadata?.gps || null
   const loc = v.metadata?.location || null
@@ -413,6 +450,7 @@ function DetailGrid({ geo, cli, v, isMobile }) {
     {section:'Location (IP)',label:'Country',value:geo.country?`${flagEmoji(geo.country_code||geo.country)} ${geo.country}`:null},{section:'Location (IP)',label:'Country Code',value:geo.country_code},{section:'Location (IP)',label:'Region',value:geo.region},{section:'Location (IP)',label:'City',value:geo.city},{section:'Location (IP)',label:'ZIP',value:geo.zip},{section:'Location (IP)',label:'Latitude',value:geo.lat!=null?String(geo.lat):null},{section:'Location (IP)',label:'Longitude',value:geo.lon!=null?String(geo.lon):null},{section:'Location (IP)',label:'Timezone',value:geo.timezone},
     {section:'Device',label:'Platform',value:cli.platform},{section:'Device',label:'Touch Screen',value:cli.touch_support!=null?(cli.touch_support?'Yes':'No'):null},{section:'Device',label:'Screen',value:cli.screen_width?`${cli.screen_width}×${cli.screen_height}`:null},{section:'Device',label:'Viewport',value:cli.viewport_width?`${cli.viewport_width}×${cli.viewport_height}`:null},{section:'Device',label:'Pixel Ratio',value:cli.pixel_ratio!=null?`${cli.pixel_ratio}x`:null},{section:'Device',label:'Color Depth',value:cli.color_depth!=null?`${cli.color_depth}-bit`:null},{section:'Device',label:'Language',value:cli.language},{section:'Device',label:'All Languages',value:cli.languages?.join(', ')},{section:'Device',label:'Browser TZ',value:cli.timezone},{section:'Device',label:'Cookies',value:cli.cookie_enabled!=null?(cli.cookie_enabled?'Yes':'No'):null},{section:'Device',label:'User Agent',value:v.user_agent},
     {section:'Visit',label:'Time',value:v.viewed_at?formatIst(v.viewed_at):null},{section:'Visit',label:'Page URL',value:cli.page_url},{section:'Visit',label:'Referer',value:v.referer},{section:'Visit',label:'UTM Source',value:cli.utm_source},{section:'Visit',label:'UTM Medium',value:cli.utm_medium},{section:'Visit',label:'UTM Campaign',value:cli.utm_campaign},
+    ...engRows(v),
   ].filter(r=>r.value)
   const sections=[...new Set(rows.map(r=>r.section))]
   return (
@@ -423,7 +461,7 @@ function DetailGrid({ geo, cli, v, isMobile }) {
           {rows.filter(r=>r.section===sec).map(r=>(
             <div key={r.label} style={{ display:'flex', justifyContent:'space-between', gap:8, padding:'3px 0', borderBottom:'1px solid var(--border)', fontSize:12 }}>
               <span style={{ color:'var(--text-2)', whiteSpace:'nowrap', flexShrink:0 }}>{r.label}</span>
-              <span style={{ color:'var(--text-1)', fontFamily:r.label==='User Agent'||r.label==='IP Address'?'monospace':'inherit', fontSize:r.label==='User Agent'?10:12, textAlign:'right', wordBreak:'break-all' }}>{r.value}</span>
+              <span style={{ color:'var(--text-1)', fontFamily:r.label==='User Agent'||r.label==='IP Address'?'monospace':'inherit', fontSize:r.label==='User Agent'?10:12, textAlign:'right', wordBreak:'break-all', whiteSpace:r.label==='Copied text'?'pre-wrap':'normal', maxWidth:r.label==='Copied text'?260:undefined }}>{r.value}</span>
             </div>
           ))}
         </div>

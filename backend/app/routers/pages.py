@@ -215,6 +215,7 @@ async def _log_view_bg(
     referer: str,
     viewer_user_id: str | None,
     client_meta: dict | None = None,
+    session_key: str | None = None,
 ) -> None:
     """Fire-and-forget: geo lookup + insert page_view + increment view_count."""
     pool = get_pool()
@@ -268,8 +269,8 @@ async def _log_view_bg(
             await conn.execute(
                 """
                 INSERT INTO page_views
-                    (page_id, viewer_ip, user_agent, referer, country, city, region, isp, viewer_user_id, metadata)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                    (page_id, viewer_ip, user_agent, referer, country, city, region, isp, viewer_user_id, metadata, session_key, last_seen)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW())
                 """,
                 page_id,
                 ip,
@@ -281,6 +282,7 @@ async def _log_view_bg(
                 geo.get("isp"),
                 viewer_user_id,
                 json.dumps(meta),
+                (session_key or None),
             )
             await conn.execute(
                 "UPDATE published_pages SET view_count = view_count + 1 WHERE id = $1",
@@ -806,6 +808,7 @@ class VerifyPasswordBody(BaseModel):
 
 class LogViewBody(BaseModel):
     referer: str = ""
+    session_key: str | None = None   # random per page open; links the engagement reports to this view
     # Client-side metadata (sent by browser JS)
     screen_width:   int | None = None
     screen_height:  int | None = None
@@ -1851,7 +1854,7 @@ async def page_analytics(
         rows = await conn.fetch(
             """
             SELECT id, viewer_ip, country, city, region, isp,
-                   user_agent, referer, viewed_at, metadata
+                   user_agent, referer, viewed_at, metadata, engagement, last_seen, session_key
             FROM page_views
             WHERE page_id = $1
             ORDER BY viewed_at DESC
@@ -1867,15 +1870,18 @@ async def page_analytics(
     def _av(r):
         d = dict(r)
         d["viewed_at"] = _dt(d.get("viewed_at"))
+        d["last_seen"] = _dt(d.get("last_seen"))
         if d.get("metadata"):
             d["metadata"] = _meta(d["metadata"])
+        if d.get("engagement"):
+            d["engagement"] = _meta(d["engagement"])
         return d
     return {"total": total, "items": [_av(r) for r in rows]}
 
 
 _INSIGHTS_SQL = """
 WITH v AS (
-    SELECT viewed_at, viewer_ip,
+    SELECT viewed_at, viewer_ip, engagement,
            CASE
                WHEN coalesce(user_agent, '') = '' THEN 'Unknown'
                WHEN user_agent ~* '(ipad|tablet)' THEN 'Tablet'
@@ -1897,7 +1903,16 @@ SELECT json_build_object(
     'devices',  (SELECT coalesce(json_agg(json_build_object('name', device, 'views', n) ORDER BY n DESC), '[]')
                  FROM (SELECT device, count(*) AS n FROM v GROUP BY 1) t),
     'countries',(SELECT coalesce(json_agg(json_build_object('name', place, 'views', n) ORDER BY n DESC), '[]')
-                 FROM (SELECT place, count(*) AS n FROM v GROUP BY 1 ORDER BY 2 DESC LIMIT 6) t)
+                 FROM (SELECT place, count(*) AS n FROM v GROUP BY 1 ORDER BY 2 DESC LIMIT 6) t),
+    'engaged',   (SELECT count(*) FROM v WHERE engagement ? 'active_ms'),
+    'avg_active_ms', (SELECT round(avg((engagement->>'active_ms')::numeric)) FROM v WHERE (engagement->>'active_ms') ~ '^[0-9]+$'),
+    'median_active_ms', (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY (engagement->>'active_ms')::numeric)
+                         FROM v WHERE (engagement->>'active_ms') ~ '^[0-9]+$'),
+    'avg_scroll', (SELECT round(avg((engagement->>'max_scroll')::numeric)) FROM v WHERE (engagement->>'max_scroll') ~ '^[0-9]+$'),
+    'read_to_end', (SELECT count(*) FROM v WHERE (engagement->>'reached_end') = 'true'),
+    'copy_sessions', (SELECT count(*) FROM v WHERE (engagement->>'copy_count') ~ '^[1-9]'),
+    'copy_total', (SELECT coalesce(sum((engagement->>'copy_count')::int), 0) FROM v WHERE (engagement->>'copy_count') ~ '^[0-9]+$'),
+    'print_sessions', (SELECT count(*) FROM v WHERE (engagement->>'print_count') ~ '^[1-9]')
 )
 """
 
@@ -2341,7 +2356,83 @@ async def public_log_view(slug: str, body: LogViewBody, request: Request):
     }.items() if v is not None}
 
     # Fire-and-forget
-    asyncio.create_task(_log_view_bg(page_id, ip, ua, body.referer, None, client_meta))
+    sk = (body.session_key or "").strip()[:64] or None
+    asyncio.create_task(_log_view_bg(page_id, ip, ua, body.referer, None, client_meta, sk))
+    return {"ok": True}
+
+
+class EngagementBody(BaseModel):
+    session_key:  str
+    active_ms:    int | None = None     # time the tab was visible and the reader engaged
+    total_ms:     int | None = None     # wall-clock time the page was open
+    max_scroll:   int | None = None     # furthest the page was scrolled, 0–100%
+    reached_end:  bool | None = None
+    copy_count:   int | None = None     # times text was copied or a copy was attempted
+    copy_chars:   int | None = None     # how much text in total
+    copy_samples: list[str] | None = None
+    print_count:  int | None = None
+    hidden_count: int | None = None     # times the reader switched away from the tab
+    pages_seen:   int | None = None     # for a slide deck or multi-page doc
+
+
+def _clamp(v, lo, hi):
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return max(lo, min(hi, n))
+
+
+@router.post("/api/public/pages/{slug}/engagement")
+async def public_log_engagement(slug: str, body: EngagementBody, request: Request):
+    """How long a shared page stayed open, how far it was read, and any copy
+    or print attempt. Sent quietly by the reader's browser (a heartbeat, then a
+    final beacon as the page closes); it only updates the view it belongs to.
+    Nothing here is shown to the reader — only the page's owner sees it."""
+    sk = (body.session_key or "").strip()[:64]
+    if not sk:
+        return {"ok": True}
+    pool = get_pool()
+    if not pool:
+        return {"ok": True}
+    ip = client_ip(request)
+    allowed, _ = await vk.rate_check(ip, limit=120, window_sec=60, bucket="page_engagement")
+    if not allowed:
+        return {"ok": True}
+
+    eng = {k: v for k, v in {
+        "active_ms":   _clamp(body.active_ms, 0, 86_400_000),
+        "total_ms":    _clamp(body.total_ms, 0, 86_400_000),
+        "max_scroll":  _clamp(body.max_scroll, 0, 100),
+        "reached_end": bool(body.reached_end) if body.reached_end is not None else None,
+        "copy_count":  _clamp(body.copy_count, 0, 100_000),
+        "copy_chars":  _clamp(body.copy_chars, 0, 100_000_000),
+        "print_count": _clamp(body.print_count, 0, 100_000),
+        "hidden_count": _clamp(body.hidden_count, 0, 100_000),
+        "pages_seen":  _clamp(body.pages_seen, 0, 100_000),
+    }.items() if v is not None}
+    if isinstance(body.copy_samples, list) and body.copy_samples:
+        eng["copy_samples"] = [str(x)[:280] for x in body.copy_samples[:10] if str(x).strip()]
+
+    async def _save():
+        try:
+            async with pool.acquire() as conn:
+                tree = await page_tree.tree_ready(conn)
+                trashed = " AND deleted_at IS NULL" if tree else ""
+                row = await conn.fetchrow(
+                    f"SELECT pv.id FROM page_views pv JOIN published_pages p ON p.id = pv.page_id "
+                    f"WHERE p.slug = $1 AND p.is_published{trashed} AND pv.session_key = $2 "
+                    f"ORDER BY pv.viewed_at DESC LIMIT 1", slug, sk)
+                if not row:
+                    return
+                # Merge: the final beacon's totals win over the heartbeats'.
+                await conn.execute(
+                    "UPDATE page_views SET engagement = COALESCE(engagement, '{}'::jsonb) || $2::jsonb, "
+                    "last_seen = NOW() WHERE id = $1", row["id"], json.dumps(eng))
+        except Exception:
+            pass
+
+    asyncio.create_task(_save())
     return {"ok": True}
 
 
