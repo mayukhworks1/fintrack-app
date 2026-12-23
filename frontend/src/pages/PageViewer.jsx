@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom'
 import { api, API_BASE_URL } from '../services/api'
 import { escapeAttr, safeUrl } from '../utils/sanitize'
 import { usePageMeta } from '../hooks/usePageMeta'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 import { pageRenderUrl, PAGE_SANDBOX } from '../utils/pageHtml'
 import { docHeadings, docWordCount, docExcerpt } from '../components/blocks/docText'
 import ArtifactFrame from '../components/artifacts/ArtifactFrame'
@@ -226,8 +227,9 @@ function extractTOC(content) {
   return headings
 }
 
-function TableOfContents({ items }) {
-  const [open, setOpen] = useState(true)
+function TableOfContents({ items, inline = false }) {
+  // Beside the text on a wide screen; on a phone, a box above it, closed.
+  const [open, setOpen] = useState(!inline)
   const [active, setActive] = useState('')
 
   useEffect(() => {
@@ -242,18 +244,18 @@ function TableOfContents({ items }) {
   if (!items.length) return null
 
   return (
-    <div style={{ position:'sticky', top:24, alignSelf:'flex-start', width:220, flexShrink:0 }}>
-      <div style={{ background:'var(--pv-card)', border:'1px solid var(--pv-line)', borderRadius:12, padding:'16px', fontSize:13 }}>
-        <button onClick={()=>setOpen(o=>!o)} style={{ display:'flex', alignItems:'center', justifyContent:'space-between', width:'100%', background:'none', border:'none', cursor:'pointer', padding:0, fontWeight:700, fontSize:13, color:'var(--pv-ink)', marginBottom:open?12:0 }}>
-          <span>Contents</span>
+    <nav aria-label="Contents" style={inline ? { margin:'0 0 28px' } : { position:'sticky', top:24, alignSelf:'flex-start', width:220, flexShrink:0 }}>
+      <div style={{ background:'var(--pv-card)', border:'1px solid var(--pv-line)', borderRadius:12, padding: inline ? '12px 14px' : '16px', fontSize:13 }}>
+        <button onClick={()=>setOpen(o=>!o)} aria-expanded={open} style={{ display:'flex', alignItems:'center', justifyContent:'space-between', width:'100%', background:'none', border:'none', cursor:'pointer', padding:0, fontWeight:700, fontSize: inline ? 14 : 13, color:'var(--pv-ink)', marginBottom:open?12:0, minHeight: inline ? 28 : undefined }}>
+          <span>Contents{inline ? ` · ${items.length} sections` : ''}</span>
           <span style={{ fontSize:12, color:'var(--pv-mute)' }}>{open?'▲':'▼'}</span>
         </button>
         {open && (
           <ul style={{ listStyle:'none', margin:0, padding:0 }}>
             {items.map((item,i)=>(
               <li key={i} style={{ paddingLeft:(item.level-1)*12 }}>
-                <a href={`#${item.id}`} onClick={e=>{e.preventDefault();document.getElementById(item.id)?.scrollIntoView({behavior:'smooth',block:'start'})}}
-                  style={{ display:'block', padding:'4px 6px', borderRadius:6, fontSize:12, color:active===item.id?'#2563eb':'var(--pv-text)', background:active===item.id?'var(--pv-accent-soft)':'transparent', textDecoration:'none', fontWeight:active===item.id?600:400, lineHeight:1.4, marginBottom:2 }}>
+                <a href={`#${item.id}`} onClick={e=>{e.preventDefault();document.getElementById(item.id)?.scrollIntoView({behavior:'smooth',block:'start'}); if (inline) setOpen(false)}}
+                  style={{ display:'block', padding: inline ? '7px 6px' : '4px 6px', borderRadius:6, fontSize: inline ? 14 : 12, color:active===item.id?'#2563eb':'var(--pv-text)', background:active===item.id?'var(--pv-accent-soft)':'transparent', textDecoration:'none', fontWeight:active===item.id?600:400, lineHeight:1.4, marginBottom:2 }}>
                   {item.text}
                 </a>
               </li>
@@ -261,7 +263,7 @@ function TableOfContents({ items }) {
           </ul>
         )}
       </div>
-    </div>
+    </nav>
   )
 }
 
@@ -435,7 +437,10 @@ function ViewerShell({ title, publishedAt, description, isHtml, contentType, con
   const isDoc = contentType === 'doc'
   const wide = contentType === 'csv' || contentType === 'database'
   const toc = contentType === 'markdown' ? extractTOC(content || '') : isDoc ? docHeadings(content || '') : []
-  const showTOC = toc.length >= 3 && !fullWidth
+  const narrowScreen = useMediaQuery('(max-width: 900px)')
+  const phone = useMediaQuery('(max-width: 640px)')
+  const showTOC = toc.length >= 3 && !fullWidth && !narrowScreen
+  const inlineTOC = toc.length >= 3 && (narrowScreen || fullWidth)
   const wordCount = isDoc ? docWordCount(content || '') : content ? content.trim().split(/\s+/).filter(Boolean).length : 0
   const readMins = Math.max(1, Math.round(wordCount / 200))
 
@@ -484,7 +489,7 @@ function ViewerShell({ title, publishedAt, description, isHtml, contentType, con
       <ThemeSwitch />
       {/* Tables (databases, sheets) use the whole screen width; reading
           pages keep a comfortable line length. */}
-      <div style={{ maxWidth: (isDoc && fullWidth) || wide ? 'none' : showTOC ? 1060 : isDoc ? 768 : 820, margin: '0 auto', padding: (isDoc && fullWidth) || wide ? '52px clamp(16px,3vw,48px) 80px' : '52px 24px 80px', display:'flex', gap:48, alignItems:'flex-start' }}>
+      <div style={{ maxWidth: (isDoc && fullWidth) || wide ? 'none' : showTOC ? 1060 : isDoc ? 768 : 820, margin: '0 auto', padding: phone ? '64px 16px 96px' : (isDoc && fullWidth) || wide ? '52px clamp(16px,3vw,48px) 80px' : '52px 24px 80px', display:'flex', gap:48, alignItems:'flex-start' }}>
         {/* Main content */}
         <div style={{ flex:1, minWidth:0 }}>
           {title && (
@@ -499,6 +504,7 @@ function ViewerShell({ title, publishedAt, description, isHtml, contentType, con
               <hr style={{ marginTop: 28, border: 'none', borderTop: '1px solid var(--pv-line)' }} />
             </header>
           )}
+          {inlineTOC && <TableOfContents items={toc} inline />}
           <main>{children}</main>
           <footer style={{ marginTop: 72, paddingTop: 20, borderTop: '1px solid var(--pv-line)', display:'flex', alignItems:'center', justifyContent:'space-between', flexWrap:'wrap', gap:10 }}>
             <span style={{ fontSize: 12, color: 'var(--pv-mute)' }}>Powered by FinTrack Pages</span>
