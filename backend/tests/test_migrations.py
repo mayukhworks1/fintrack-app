@@ -58,11 +58,12 @@ class TestRevisionGraph:
 
     def test_exactly_one_head(self):
         heads = self._script().get_heads()
-        assert heads == ["0015_view_engagement"], heads
+        assert heads == ["0016_visitor_intel"], heads
 
     def test_the_chain_is_linear_from_the_baseline(self):
         script = self._script()
         assert script.get_revision("0012_page_access_requests").down_revision == "0011_shared_view_access"
+        assert script.get_revision("0016_visitor_intel").down_revision == "0015_view_engagement"
         assert script.get_revision("0015_view_engagement").down_revision == "0014_visitor_notes"
         assert script.get_revision("0014_visitor_notes").down_revision == "0013_security_state"
         assert script.get_revision("0013_security_state").down_revision == "0012_page_access_requests"

@@ -401,7 +401,104 @@ function PageInsights({ pageId, reloadKey, isMobile }) {
         <InsightBarList title="Devices" rows={d.devices || []} card={card} head={h} />
         <InsightBarList title="Countries" rows={d.countries || []} card={card} head={h} />
       </div>
+      {d.sections?.length > 0 && <SectionHeatmap sections={d.sections} card={card} head={h} />}
     </section>
+  )
+}
+
+// Which parts of the page were actually read, by total time spent on each
+// heading's section (summed across every visit). The id is the heading slug.
+function deslug(id) {
+  const t = String(id || '').replace(/^h-/, '').replace(/-\d+$/, '').replace(/-/g, ' ').trim()
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : 'Section'
+}
+function SectionHeatmap({ sections, card, head }) {
+  const max = Math.max(...sections.map(s => s.ms), 1)
+  const fmt = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` }
+  return (
+    <div style={{ ...card, marginTop: 10 }}>
+      <div style={head}>Most-read sections</div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {sections.slice(0, 10).map(sec => (
+          <div key={sec.id} style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '2px 10px', alignItems: 'center' }}>
+            <span style={{ fontSize: 13, color: 'var(--text-1)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{deslug(sec.id)}</span>
+            <span style={{ fontSize: 12, color: 'var(--text-2)', fontVariantNumeric: 'tabular-nums' }}>{fmt(sec.ms)}</span>
+            <span style={{ gridColumn: '1/-1', height: 6, borderRadius: 99, background: 'var(--border)', overflow: 'hidden' }}>
+              <span style={{ display: 'block', height: '100%', width: `${(sec.ms / max) * 100}%`, borderRadius: 99, background: 'var(--accent)' }} />
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// People who read the page, grouped across their repeat visits — the heart of
+// visitor intelligence. "Reading now" is anyone active in the last ~90s.
+function VisitorIntel({ page, isMobile }) {
+  const [state, setState] = useState({ loading: true, items: [], total: 0, live: 0, error: '' })
+  const [open, setOpen] = useState(null)
+  const load = useStableCallback(() => {
+    api.pages.visitors(page.id, { limit: 200 })
+      .then(r => setState({ loading: false, items: r?.items || [], total: r?.total || 0, live: r?.live || 0, error: '' }))
+      .catch(e => setState(s => ({ ...s, loading: false, error: e?.message || 'Could not load visitors' })))
+  })
+  useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t) }, [load])
+
+  const fmtDurS = (ms) => { if (!ms) return '0s'; const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s/60)}m ${String(s%60).padStart(2,'0')}s` : `${Math.floor(s/3600)}h ${String(Math.floor(s%3600/60)).padStart(2,'0')}m` }
+  const ago = (iso) => { const t=new Date(iso).getTime(); if(!Number.isFinite(t)) return ''; const s=Math.max(0,(Date.now()-t)/1000); if(s<60) return 'just now'; if(s<3600) return `${Math.floor(s/60)} min ago`; if(s<86400) return `${Math.floor(s/3600)} h ago`; return `${Math.floor(s/86400)} days ago` }
+  const browser = (ua) => { if(!ua) return ''; const b=/Edg\//i.test(ua)?'Edge':/OPR\//i.test(ua)?'Opera':/Chrome/i.test(ua)?'Chrome':/Firefox/i.test(ua)?'Firefox':/Safari/i.test(ua)?'Safari':''; const o=/iPhone|iPad/i.test(ua)?'iOS':/Android/i.test(ua)?'Android':/Mac OS X/i.test(ua)?'Mac':/Windows/i.test(ua)?'Windows':''; return [b,o].filter(Boolean).join(' · ') }
+  const card = { background:'var(--card-bg)', border:'1px solid var(--border)', borderRadius:12, padding:'12px 14px' }
+
+  if (state.loading) return <SkeletonList rows={5} label="Loading visitors" />
+  if (state.error) return <div style={{ color:'var(--fin-negative)', fontSize:13, padding:'20px 0' }}>{state.error}</div>
+  if (!state.items.length) return <div style={{ color:'var(--text-2)', fontSize:14, padding:'60px 0', textAlign:'center' }}><div style={{ fontSize:40, marginBottom:12 }}>🧭</div>No visitors with engagement yet.<div style={{ fontSize:12, marginTop:6 }}>Open the shared link in another browser to see it fill in.</div></div>
+
+  return (
+    <div style={{ display:'flex', flexDirection:'column', gap:10 }}>
+      <style>{`@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,currentColor 55%,transparent)}70%{box-shadow:0 0 0 7px transparent}100%{box-shadow:0 0 0 0 transparent}}`}</style>
+      {state.live > 0 && (
+        <div style={{ display:'flex', alignItems:'center', gap:8, padding:'8px 12px', borderRadius:10, background:'var(--fin-pos-bg)', border:'1px solid var(--fin-pos-border)', color:'var(--fin-positive)', fontSize:13, fontWeight:600 }}>
+          <span style={{ width:8, height:8, borderRadius:99, background:'currentColor', boxShadow:'0 0 0 0 currentColor', animation:'pulse 1.5s infinite' }} />
+          {state.live} reading right now
+        </div>
+      )}
+      <div style={{ fontSize:12, color:'var(--text-2)' }}><strong>{state.total}</strong> visitor{state.total===1?'':'s'} · grouped across repeat visits</div>
+      {state.items.map((v, i) => {
+        const place = [v.city, v.country].filter(Boolean).join(', ') || v.ip || 'Unknown'
+        const key = v.ip + i
+        const isOpen = open === key
+        return (
+          <div key={key} style={card}>
+            <button type="button" onClick={() => setOpen(isOpen ? null : key)} style={{ all:'unset', cursor:'pointer', display:'flex', gap:10, alignItems:'flex-start', width:'100%' }}>
+              <div style={{ width:34, height:34, borderRadius:99, flexShrink:0, display:'grid', placeItems:'center', fontSize:17, background:'var(--bg-base)', border:'1px solid var(--border)' }}>{v.country ? flagEmoji(v.country) : '👤'}</div>
+              <div style={{ flex:1, minWidth:0 }}>
+                <div style={{ display:'flex', alignItems:'center', gap:6, flexWrap:'wrap' }}>
+                  <span style={{ fontSize:14, fontWeight:600, color:'var(--text-1)' }}>{place}</span>
+                  {v.live && <span style={{ fontSize:10, fontWeight:700, color:'var(--fin-positive)', background:'var(--fin-pos-bg)', border:'1px solid var(--fin-pos-border)', borderRadius:99, padding:'1px 7px' }}>● LIVE</span>}
+                  {v.reached_end && <span style={{ fontSize:10, fontWeight:700, color:'var(--accent)', background:'var(--accent-dim)', borderRadius:99, padding:'1px 7px' }}>Read to end</span>}
+                  {v.copies > 0 && <span style={{ fontSize:10, fontWeight:700, color:'var(--fin-warning)', background:'var(--fin-warn-bg)', borderRadius:99, padding:'1px 7px' }}>Copied ×{v.copies}</span>}
+                </div>
+                <div style={{ fontSize:12, color:'var(--text-2)', marginTop:3, display:'flex', gap:'2px 12px', flexWrap:'wrap' }}>
+                  <span>⏱ {fmtDurS(v.active_ms)} read</span>
+                  <span>📖 {v.max_scroll}% scrolled</span>
+                  <span>🔁 {v.visits} visit{v.visits===1?'':'s'}</span>
+                  <span>{browser(v.user_agent)}</span>
+                  <span>{ago(v.last_at)}</span>
+                </div>
+              </div>
+              <span style={{ color:'var(--text-3)', fontSize:12, flexShrink:0 }}>{isOpen ? '▲' : '▼'}</span>
+            </button>
+            {isOpen && (
+              <div style={{ marginTop:10, paddingTop:10, borderTop:'1px solid var(--border)' }}>
+                <DetailGrid geo={v.location?.source==='gps' ? {} : (v.client?.geo || {})} cli={v.client || {}}
+                  v={{ viewer_ip:v.ip, isp:v.isp, country:v.country, city:v.city, region:v.region, user_agent:v.user_agent, referer:v.referer, viewed_at:v.last_at, metadata:{ client:v.client, location:v.location, gps:v.location?.source==='gps'?v.location:null } }} isMobile={isMobile} />
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </div>
   )
 }
 
@@ -483,7 +580,7 @@ function DetailGrid({ geo, cli, v, isMobile }) {
 // ---------------------------------------------------------------------------
 // Analytics Drawer
 // ---------------------------------------------------------------------------
-function AnalyticsDrawer({ page, onClose }) {
+export function AnalyticsDrawer({ page, onClose }) {
   const confirm = useConfirm()
   const isMobile = useIsMobile()
   const [data, setData] = useState(null)
@@ -509,6 +606,7 @@ function AnalyticsDrawer({ page, onClose }) {
   const fmtRef = (ref) => { if (!ref) return '—'; try { return new URL(ref).hostname } catch { return ref.slice(0,30) } }
 
   const [insightsKey, setInsightsKey] = useState(0)
+  const [intelTab, setIntelTab] = useState('people')
   const reload = () => {
     if (!page) return
     setInsightsKey(k => k + 1)
@@ -608,8 +706,8 @@ function AnalyticsDrawer({ page, onClose }) {
           </div>
         </div>
 
-        {/* Stats bar */}
-        {data && (
+        {/* Stats bar — only alongside the raw Visits list */}
+        {data && intelTab==='visits' && (
           <div style={{ padding:isMobile?'12px 16px':'14px 24px', borderBottom:'1px solid var(--border)', display:'flex', gap:isMobile?16:28, flexWrap:'wrap', flexShrink:0, background:'var(--card-bg)', overflowX:'auto' }}>
             <Stat label="Total Views" value={data.total} />
             <Stat label="Filtered" value={filtered.length} />
@@ -621,8 +719,8 @@ function AnalyticsDrawer({ page, onClose }) {
           </div>
         )}
 
-        {/* Filters row */}
-        {data?.items?.length>0 && (
+        {/* Filters row — only for the Visits tab */}
+        {intelTab==='visits' && data?.items?.length>0 && (
           <div style={{ padding:'10px 24px', borderBottom:'1px solid var(--border)', display:'flex', gap:8, flexWrap:'wrap', alignItems:'center', flexShrink:0, background:'var(--bg-base)' }}>
             <input placeholder="Search IP, location, ISP…" value={filterSearch} onChange={e=>setFilterSearch(e.target.value)} style={{ ...inputStyle, width:200 }} />
             <select value={filterCountry} onChange={e=>setFilterCountry(e.target.value)} style={inputStyle}>
@@ -648,10 +746,18 @@ function AnalyticsDrawer({ page, onClose }) {
           </div>
         )}
 
+        {/* People · Overview · Visits */}
+        <div style={{ display:'flex', gap:4, padding:isMobile?'10px 16px 0':'10px 24px 0', flexShrink:0 }}>
+          {[['people','👥 People'],['overview','📊 Overview'],['visits','📜 Visits']].map(([k,label])=>(
+            <button key={k} type="button" onClick={()=>setIntelTab(k)}
+              style={{ fontSize:13, fontWeight:600, padding:'7px 13px', borderRadius:9, cursor:'pointer', border:'1px solid '+(intelTab===k?'var(--accent)':'transparent'), background:intelTab===k?'var(--accent-dim)':'transparent', color:intelTab===k?'var(--accent)':'var(--text-2)' }}>{label}</button>
+          ))}
+        </div>
         <div style={{ flex:1, overflow:'auto', padding:isMobile?'12px 16px':'16px 24px',
           paddingBottom:isMobile?'calc(130px + env(safe-area-inset-bottom))':'16px' }}>
-          <PageInsights pageId={page.id} reloadKey={insightsKey} isMobile={isMobile} />
-          {loading ? (
+          {intelTab==='people' && <VisitorIntel page={page} isMobile={isMobile} />}
+          {intelTab==='overview' && <PageInsights pageId={page.id} reloadKey={insightsKey} isMobile={isMobile} />}
+          {intelTab==='visits' && (loading ? (
             <SkeletonList rows={6} label="Loading views" />
           ) : !data?.items?.length ? (
             <div style={{ color:'var(--text-2)', fontSize:14, padding:'60px 0', textAlign:'center' }}>
@@ -735,7 +841,7 @@ function AnalyticsDrawer({ page, onClose }) {
               )}
               {data.total>limit&&<button onClick={()=>setLimit(l=>l+100)} style={{ ...btnSecondary, marginTop:16, fontSize:12 }}>Load more ({data.total-limit} remaining)</button>}
             </>
-          )}
+          ))}
         </div>
       </div>
     </div>
@@ -3216,6 +3322,19 @@ export default function PagesManager() {
   const [treePatch, setTreePatch] = useState(null)
   const [newDbOpen, setNewDbOpen] = useState(false)
   const [analyticsPage, setAnalyticsPage] = useState(null)
+  // A "someone read your page" notification links here with ?analytics=<id>.
+  useEffect(() => {
+    try {
+      const id = new URLSearchParams(window.location.search).get('analytics')
+      if (!id || analyticsPage) return
+      const pg = pages.find(p => p.id === id)
+      if (pg) {
+        setAnalyticsPage(pg)
+        const u = new URL(window.location.href); u.searchParams.delete('analytics')
+        window.history.replaceState(window.history.state, '', u.toString())
+      }
+    } catch { /* no-op */ }
+  }, [pages, analyticsPage])
   const [sharePage, setSharePage] = useState(null)
   const [toast, setToast] = useState({ msg:'', ok:true, action:null })
   const [search, setSearch] = useState('')

@@ -4,7 +4,7 @@ import { api, API_BASE_URL } from '../services/api'
 import { escapeAttr, safeUrl } from '../utils/sanitize'
 import { usePageMeta } from '../hooks/usePageMeta'
 import { useMediaQuery } from '../hooks/useMediaQuery'
-import { makeSessionKey, startEngagement } from './engagementTracker'
+import { makeSessionKey, startEngagement, visitorId } from './engagementTracker'
 import { coverBackground } from '../components/pages/PageHeading'
 import { pageRenderUrl, PAGE_SANDBOX } from '../utils/pageHtml'
 import { docHeadings, docWordCount, docExcerpt } from '../components/blocks/docText'
@@ -642,9 +642,11 @@ export default function PageViewer() {
     const conn = nav.connection || nav.mozConnection || nav.webkitConnection
     const params = new URLSearchParams(window.location.search)
     const sessionKey = makeSessionKey()
+    const vid = visitorId()
     const payload = {
       referer:            document.referrer || '',
       session_key:        sessionKey,
+      visitor_id:         vid,
       screen_width:       window.screen.width,
       screen_height:      window.screen.height,
       viewport_width:     window.innerWidth,

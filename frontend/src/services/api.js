@@ -1007,6 +1007,7 @@ export const api = {
     publish:       (id, published) => pageWrite(request(`/api/pages/${id}/publish`, { method: 'POST', body: JSON.stringify({ published }) })),
     analytics:     (id, params) => request(`/api/pages/${id}/analytics?${new URLSearchParams(params || {})}`),
     insights:      (id)         => request(`/api/pages/${id}/insights`),
+    visitors:      (id, params) => request(`/api/pages/${id}/visitors?${new URLSearchParams(params || {})}`, { fresh: true, cacheTtl: 0 }),
     deleteView:    (pageId, viewId) => request(`/api/pages/${pageId}/views/${viewId}`, { method: 'DELETE' }),
     // A 410 means the page's link has expired; flagged so the viewer can say
     // so instead of showing "not found".

@@ -10,6 +10,16 @@
 
 import { API_BASE_URL } from '../services/api'
 
+// A random id kept in this browser between visits, so repeat visits by the
+// same person group into one visitor. No account, no personal data.
+export function visitorId() {
+  try {
+    let v = localStorage.getItem('fp_vid')
+    if (!v) { v = (crypto?.randomUUID ? crypto.randomUUID().replace(/-/g, '') : `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`).slice(0, 32); localStorage.setItem('fp_vid', v) }
+    return v
+  } catch { return null }
+}
+
 export function makeSessionKey() {
   try {
     if (crypto?.randomUUID) return crypto.randomUUID().replace(/-/g, '').slice(0, 32)
@@ -33,6 +43,22 @@ export function startEngagement(slug, sessionKey) {
   let printCount = 0
   let hiddenCount = 0
   let stopped = false
+  // Per-section read time: which heading is in view, and for how long.
+  const sectionMs = {}
+  let curSection = null
+  let headings = []
+  const refreshHeadings = () => {
+    headings = Array.from(document.querySelectorAll('.ft-prose [id], .md [id]'))
+      .filter(el => /^H[1-3]$/.test(el.tagName) && el.id)
+  }
+  const sectionInView = () => {
+    // The last heading whose top is above the middle of the viewport is the
+    // one being read.
+    const mid = window.innerHeight * 0.4
+    let found = null
+    for (const h of headings) { if (h.getBoundingClientRect().top <= mid) found = h.id; else break }
+    return found
+  }
   const IDLE_AFTER = 30000   // after 30s without a move/scroll/key, stop counting active time
 
   const scrollPct = () => {
@@ -50,6 +76,9 @@ export function startEngagement(slug, sessionKey) {
     // was active within the idle window, and never a jump bigger than a tick.
     if (document.visibilityState === 'visible' && now - lastInteract < IDLE_AFTER && gap < 4000) {
       activeMs += gap
+      if (!headings.length) refreshHeadings()
+      const sec = sectionInView()
+      if (sec) { sectionMs[sec] = (sectionMs[sec] || 0) + gap; curSection = sec }
     }
   }
   const interacted = () => { lastInteract = Date.now() }
@@ -74,8 +103,14 @@ export function startEngagement(slug, sessionKey) {
     else { lastTick = Date.now(); interacted() }
   }
 
+  const roundedSections = () => {
+    const out = {}
+    for (const k in sectionMs) if (sectionMs[k] >= 500) out[k] = Math.round(sectionMs[k])
+    return out
+  }
   const snapshot = () => ({
     session_key: sessionKey,
+    sections: Object.keys(sectionMs).length ? roundedSections() : undefined,
     active_ms: Math.round(activeMs),
     total_ms: Date.now() - start,
     max_scroll: maxScroll,
@@ -108,6 +143,7 @@ export function startEngagement(slug, sessionKey) {
     pending = setTimeout(() => { pending = null; send(false) }, 1200)
   }
 
+  const sampler = setInterval(tick, 3000)
   const timer = setInterval(() => { tick(); send(false) }, 15000)
   window.addEventListener('scroll', onScroll, { passive: true })
   for (const ev of ['mousemove', 'keydown', 'pointerdown', 'touchstart', 'wheel']) window.addEventListener(ev, interacted, { passive: true })
@@ -124,7 +160,7 @@ export function startEngagement(slug, sessionKey) {
   return () => {
     if (stopped) return
     stopped = true
-    clearInterval(timer); clearTimeout(early); if (pending) clearTimeout(pending)
+    clearInterval(timer); clearInterval(sampler); clearTimeout(early); if (pending) clearTimeout(pending)
     window.removeEventListener('scroll', onScroll)
     for (const ev of ['mousemove', 'keydown', 'pointerdown', 'touchstart', 'wheel']) window.removeEventListener(ev, interacted)
     document.removeEventListener('copy', onCopy, true)

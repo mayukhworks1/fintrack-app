@@ -464,6 +464,8 @@ def _notification_dict(r: Any) -> dict:
             "page_id", "page_slug")}
     if r["kind"] == "visitor_note":
         extra["visitor_note"] = {k: payload.get(k) for k in ("visitor_name", "note_id", "cells")}
+    if r["kind"] == "page_read":
+        extra["page_read"] = {k: payload.get(k) for k in ("active_ms", "max_scroll", "reached_end", "place", "copy_count")}
     return {
         **extra,
         "id": str(r["id"]),

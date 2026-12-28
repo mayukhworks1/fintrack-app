@@ -216,6 +216,7 @@ async def _log_view_bg(
     viewer_user_id: str | None,
     client_meta: dict | None = None,
     session_key: str | None = None,
+    visitor_id: str | None = None,
 ) -> None:
     """Fire-and-forget: geo lookup + insert page_view + increment view_count."""
     pool = get_pool()
@@ -269,8 +270,8 @@ async def _log_view_bg(
             await conn.execute(
                 """
                 INSERT INTO page_views
-                    (page_id, viewer_ip, user_agent, referer, country, city, region, isp, viewer_user_id, metadata, session_key, last_seen)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW())
+                    (page_id, viewer_ip, user_agent, referer, country, city, region, isp, viewer_user_id, metadata, session_key, visitor_id, last_seen)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())
                 """,
                 page_id,
                 ip,
@@ -283,6 +284,7 @@ async def _log_view_bg(
                 viewer_user_id,
                 json.dumps(meta),
                 (session_key or None),
+                (visitor_id or None),
             )
             await conn.execute(
                 "UPDATE published_pages SET view_count = view_count + 1 WHERE id = $1",
@@ -809,6 +811,7 @@ class VerifyPasswordBody(BaseModel):
 class LogViewBody(BaseModel):
     referer: str = ""
     session_key: str | None = None   # random per page open; links the engagement reports to this view
+    visitor_id: str | None = None    # kept in the visitor's browser between visits, to group repeat visits
     # Client-side metadata (sent by browser JS)
     screen_width:   int | None = None
     screen_height:  int | None = None
@@ -1827,6 +1830,85 @@ async def publish_page(
     return _page_dict(updated)
 
 
+_VISITORS_SQL = """
+WITH v AS (
+    SELECT COALESCE(NULLIF(visitor_id, ''), 'ip:' || viewer_ip) AS vkey,
+           viewed_at, COALESCE(last_seen, viewed_at) AS seen, viewer_ip, country, city, region, isp,
+           user_agent, referer, engagement, metadata,
+           COALESCE((engagement->>'active_ms')::bigint, 0) AS active_ms,
+           COALESCE((engagement->>'max_scroll')::int, 0) AS scroll,
+           (engagement->>'reached_end') = 'true' AS ended,
+           COALESCE((engagement->>'copy_count')::int, 0) AS copies
+    FROM page_views WHERE page_id = $1
+),
+g AS (
+    SELECT vkey,
+           count(*) AS visits,
+           sum(active_ms) AS active_ms,
+           max(scroll) AS max_scroll,
+           bool_or(ended) AS reached_end,
+           sum(copies) AS copies,
+           min(viewed_at) AS first_at,
+           max(seen) AS last_at,
+           bool_or(seen > now() - interval '90 seconds') AS live,
+           (array_agg(viewer_ip ORDER BY seen DESC))[1] AS ip,
+           (array_agg(city ORDER BY seen DESC))[1] AS city,
+           (array_agg(country ORDER BY seen DESC))[1] AS country,
+           (array_agg(region ORDER BY seen DESC))[1] AS region,
+           (array_agg(isp ORDER BY seen DESC))[1] AS isp,
+           (array_agg(user_agent ORDER BY seen DESC))[1] AS user_agent,
+           (array_agg(referer ORDER BY seen DESC) FILTER (WHERE referer <> ''))[1] AS referer,
+           (array_agg(metadata ORDER BY seen DESC))[1] AS metadata
+    FROM v GROUP BY vkey
+)
+SELECT * FROM g ORDER BY last_at DESC LIMIT $2 OFFSET $3
+"""
+
+
+@router.get("/api/pages/{page_id}/visitors")
+async def page_visitors(page_id: PageId, request: Request, limit: int = Query(100, ge=1, le=500),
+                        offset: int = Query(0, ge=0), role: str = Depends(require_auth)):
+    """Each visitor to a page (grouped across their repeat visits), newest
+    active first: how many times they came, total time, how far they read,
+    whether they copied, where from, and whether they are reading right now."""
+    pool = get_pool()
+    if not pool:
+        raise HTTPException(503, "Database unavailable")
+    user_id = getattr(request.state, "auth_user_id", None)
+    auth_role = getattr(request.state, "auth_role", role) or role
+    async with pool.acquire() as conn:
+        page = await conn.fetchrow("SELECT id, created_by FROM published_pages WHERE id = $1", page_id)
+        if not page:
+            raise HTTPException(404, "Page not found")
+        if not _owns_page(page, user_id, auth_role):
+            raise HTTPException(403, "Access denied")
+        try:
+            rows = await conn.fetch(_VISITORS_SQL, page_id, limit, offset)
+            total = await conn.fetchval(
+                "SELECT count(DISTINCT COALESCE(NULLIF(visitor_id, ''), 'ip:' || viewer_ip)) "
+                "FROM page_views WHERE page_id = $1", page_id)
+            live = await conn.fetchval(
+                "SELECT count(DISTINCT COALESCE(NULLIF(visitor_id, ''), 'ip:' || viewer_ip)) "
+                "FROM page_views WHERE page_id = $1 AND COALESCE(last_seen, viewed_at) > now() - interval '90 seconds'",
+                page_id)
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) in ("42703", "42P01"):
+                raise HTTPException(503, "Visitor analytics are not ready yet (database migration 0016 has not run)")
+            raise
+    out = []
+    for r in rows:
+        meta = _meta(r["metadata"]) if r["metadata"] else {}
+        out.append({
+            "visits": int(r["visits"]), "active_ms": int(r["active_ms"] or 0),
+            "max_scroll": int(r["max_scroll"] or 0), "reached_end": bool(r["reached_end"]),
+            "copies": int(r["copies"] or 0), "first_at": _dt(r["first_at"]), "last_at": _dt(r["last_at"]),
+            "live": bool(r["live"]), "ip": r["ip"], "city": r["city"], "country": r["country"],
+            "region": r["region"], "isp": r["isp"], "user_agent": r["user_agent"], "referer": r["referer"],
+            "location": meta.get("location"), "client": meta.get("client"),
+        })
+    return {"total": total or 0, "live": live or 0, "items": out}
+
+
 @router.get("/api/pages/{page_id}/analytics")
 async def page_analytics(
     page_id: PageId,
@@ -1912,7 +1994,11 @@ SELECT json_build_object(
     'read_to_end', (SELECT count(*) FROM v WHERE (engagement->>'reached_end') = 'true'),
     'copy_sessions', (SELECT count(*) FROM v WHERE (engagement->>'copy_count') ~ '^[1-9]'),
     'copy_total', (SELECT coalesce(sum((engagement->>'copy_count')::int), 0) FROM v WHERE (engagement->>'copy_count') ~ '^[0-9]+$'),
-    'print_sessions', (SELECT count(*) FROM v WHERE (engagement->>'print_count') ~ '^[1-9]')
+    'print_sessions', (SELECT count(*) FROM v WHERE (engagement->>'print_count') ~ '^[1-9]'),
+    'sections', (SELECT coalesce(json_agg(json_build_object('id', id, 'ms', ms) ORDER BY ms DESC), '[]')
+                 FROM (SELECT key AS id, sum((val)::bigint) AS ms
+                       FROM v, jsonb_each_text(coalesce(engagement->'sections', '{}'::jsonb)) AS s(key, val)
+                       WHERE val ~ '^[0-9]+$' GROUP BY 1 ORDER BY 2 DESC LIMIT 60) t)
 )
 """
 
@@ -2357,7 +2443,8 @@ async def public_log_view(slug: str, body: LogViewBody, request: Request):
 
     # Fire-and-forget
     sk = (body.session_key or "").strip()[:64] or None
-    asyncio.create_task(_log_view_bg(page_id, ip, ua, body.referer, None, client_meta, sk))
+    vid = (body.visitor_id or "").strip()[:64] or None
+    asyncio.create_task(_log_view_bg(page_id, ip, ua, body.referer, None, client_meta, sk, vid))
     return {"ok": True}
 
 
@@ -2373,6 +2460,7 @@ class EngagementBody(BaseModel):
     print_count:  int | None = None
     hidden_count: int | None = None     # times the reader switched away from the tab
     pages_seen:   int | None = None     # for a slide deck or multi-page doc
+    sections:     dict[str, int] | None = None   # {heading id: ms the reader spent on it}
 
 
 def _clamp(v, lo, hi):
@@ -2413,6 +2501,18 @@ async def public_log_engagement(slug: str, body: EngagementBody, request: Reques
     }.items() if v is not None}
     if isinstance(body.copy_samples, list) and body.copy_samples:
         eng["copy_samples"] = [str(x)[:280] for x in body.copy_samples[:10] if str(x).strip()]
+    # Per-section read time: the final report carries the whole-visit totals,
+    # so it replaces (not adds to) what the heartbeats stored.
+    sections = {}
+    if isinstance(body.sections, dict):
+        for k, v in list(body.sections.items())[:200]:
+            ms = _clamp(v, 0, 86_400_000)
+            if ms and isinstance(k, str) and re.fullmatch(r"[A-Za-z0-9_\-]{1,80}", k):
+                sections[k] = ms
+    if sections:
+        eng["sections"] = sections
+
+    engaged = bool((eng.get("active_ms") or 0) >= 20_000 or eng.get("reached_end"))
 
     async def _save():
         try:
@@ -2420,15 +2520,35 @@ async def public_log_engagement(slug: str, body: EngagementBody, request: Reques
                 tree = await page_tree.tree_ready(conn)
                 trashed = " AND deleted_at IS NULL" if tree else ""
                 row = await conn.fetchrow(
-                    f"SELECT pv.id FROM page_views pv JOIN published_pages p ON p.id = pv.page_id "
+                    f"SELECT pv.id, pv.page_id, pv.visitor_id, p.title, p.slug, p.created_by, "
+                    f"       (pv.engagement->>'notified') AS notified "
+                    f"FROM page_views pv JOIN published_pages p ON p.id = pv.page_id "
                     f"WHERE p.slug = $1 AND p.is_published{trashed} AND pv.session_key = $2 "
                     f"ORDER BY pv.viewed_at DESC LIMIT 1", slug, sk)
                 if not row:
                     return
-                # Merge: the final beacon's totals win over the heartbeats'.
                 await conn.execute(
                     "UPDATE page_views SET engagement = COALESCE(engagement, '{}'::jsonb) || $2::jsonb, "
                     "last_seen = NOW() WHERE id = $1", row["id"], json.dumps(eng))
+                # Tell the owner, once per view, when a visit becomes a real read.
+                if engaged and not row["notified"] and row["created_by"]:
+                    await conn.execute(
+                        "UPDATE page_views SET engagement = jsonb_set(engagement, '{notified}', 'true') WHERE id = $1",
+                        row["id"])
+                    place = _meta((await conn.fetchval(
+                        "SELECT metadata FROM page_views WHERE id = $1", row["id"])) or {})
+                    loc = (place.get("location") or {}) if isinstance(place, dict) else {}
+                    where = ", ".join(x for x in (loc.get("city"), loc.get("country")) if x)
+                    try:
+                        await conn.execute(
+                            "INSERT INTO notifications (user_id, kind, page_id, payload) VALUES ($1, 'page_read', $2, $3::jsonb)",
+                            row["created_by"], row["page_id"], json.dumps({
+                                "page_title": row["title"] or "", "page_slug": row["slug"],
+                                "active_ms": eng.get("active_ms"), "max_scroll": eng.get("max_scroll"),
+                                "reached_end": eng.get("reached_end"), "place": where,
+                                "copy_count": eng.get("copy_count")}))
+                    except Exception:
+                        pass
         except Exception:
             pass
 
