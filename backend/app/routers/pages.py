@@ -2628,6 +2628,9 @@ def _public_page_dict(row, with_render_token: bool = False) -> dict:
         "published_at": _dt(row["published_at"]),
         "expires_at": _dt(row["expires_at"]),
         "metadata": meta,
+        # Appearance a visitor should see too: the cover band and the icon.
+        "cover": (row["cover"] if "cover" in row.keys() else None),
+        "icon": (row["icon"] if "icon" in row.keys() else None),
     }
     if with_render_token:
         ttl = PROTECTED_RENDER_TOKEN_TTL_SECONDS if protected and not row["is_password_protected"] else RENDER_TOKEN_TTL_SECONDS

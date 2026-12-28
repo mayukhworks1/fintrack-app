@@ -5,6 +5,7 @@ import { escapeAttr, safeUrl } from '../utils/sanitize'
 import { usePageMeta } from '../hooks/usePageMeta'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { makeSessionKey, startEngagement } from './engagementTracker'
+import { coverBackground } from '../components/pages/PageHeading'
 import { pageRenderUrl, PAGE_SANDBOX } from '../utils/pageHtml'
 import { docHeadings, docWordCount, docExcerpt } from '../components/blocks/docText'
 import ArtifactFrame from '../components/artifacts/ArtifactFrame'
@@ -434,7 +435,7 @@ function ThemeSwitch() {
   )
 }
 
-function ViewerShell({ title, publishedAt, description, isHtml, contentType, content, fullWidth, children, above }) {
+function ViewerShell({ title, publishedAt, description, isHtml, contentType, content, fullWidth, cover, icon, children, above }) {
   const isDoc = contentType === 'doc'
   const wide = contentType === 'csv' || contentType === 'database'
   const toc = contentType === 'markdown' ? extractTOC(content || '') : isDoc ? docHeadings(content || '') : []
@@ -484,18 +485,24 @@ function ViewerShell({ title, publishedAt, description, isHtml, contentType, con
     return <>{children}</>
   }
 
+  const coverBg = coverBackground(cover || '', API_BASE_URL)
   return (
     <div style={{ minHeight: '100vh', background: 'var(--pv-bg)', fontFamily: 'var(--font-sans)', color: 'var(--pv-ink)' }}>
       <ReadingProgress />
       <ThemeSwitch />
+      {coverBg && (
+        <div role="img" aria-label="Page cover" style={{ height: phone ? 150 : 240,
+          background: coverBg, backgroundSize: 'cover', backgroundPosition: 'center' }} />
+      )}
       {/* Tables (databases, sheets) use the whole screen width; reading
           pages keep a comfortable line length. */}
-      <div style={{ maxWidth: (isDoc && fullWidth) || wide ? 'none' : showTOC ? 1060 : isDoc ? 768 : 820, margin: '0 auto', padding: phone ? '64px 16px 96px' : (isDoc && fullWidth) || wide ? '52px clamp(16px,3vw,48px) 80px' : '52px 24px 80px', display:'flex', gap:48, alignItems:'flex-start' }}>
+      <div style={{ maxWidth: (isDoc && fullWidth) || wide ? 'none' : showTOC ? 1060 : isDoc ? 768 : 820, margin: '0 auto', padding: phone ? `${coverBg ? 20 : 64}px 16px 96px` : `${coverBg ? 28 : 52}px ${(isDoc && fullWidth) || wide ? 'clamp(16px,3vw,48px)' : '24px'} 80px`, display:'flex', gap:48, alignItems:'flex-start' }}>
         {/* Main content */}
         <div style={{ flex:1, minWidth:0 }}>
           {title && (
             <header style={{ marginBottom: 40 }}>
               {above}
+              {icon && <div aria-hidden="true" style={{ fontSize: phone ? 46 : 60, lineHeight: 1, marginTop: coverBg ? (phone ? -44 : -58) : 0, marginBottom: 8, position: 'relative' }}>{icon}</div>}
               <h1 style={{ margin: 0, fontSize: 'clamp(26px,4.5vw,38px)', fontWeight: 680, lineHeight: 1.18, color: 'var(--pv-ink)', letterSpacing: '-0.02em' }}>{title}</h1>
               <div style={{ display:'flex', gap:'6px 14px', marginTop:10, flexWrap:'wrap', alignItems:'center', fontSize:13.5, color:'var(--pv-mute)' }}>
                 {publishedAt && <span>{new Date(publishedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</span>}
@@ -766,6 +773,8 @@ export default function PageViewer() {
       contentType={page?.content_type}
       content={page?.content}
       fullWidth={!!page?.metadata?.full_width}
+      cover={page?.cover}
+      icon={page?.icon}
       above={<PublicBreadcrumbs page={page} />}
     >
       <PageContent page={page} slug={slug} />
